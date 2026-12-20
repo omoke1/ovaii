@@ -506,6 +506,10 @@ async function startServer(): Promise<void> {
 
   // ==================== PUBLIC HEALTH & BOOTSTRAP ====================
 
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    res.status(204).end();
+  });
+
   app.get('/api/health', async (_req: Request, res: Response) => {
     if (getDatabaseEngine() === 'supabase') {
       await loadStoreState().catch(() => null);

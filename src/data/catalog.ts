@@ -1,4 +1,4 @@
-import type { Product } from '../types';
+import type { Product } from '../types.ts';
 
 export const EDITORIAL_IMAGES = {
   skaterTeeBlack: '/assets/products/skater_tee_black.jpg',

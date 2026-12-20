@@ -1,4 +1,4 @@
-import { ORDER_PROGRESS_STEPS, getOrderStepIndex, formatMoney, normalizeOrderStatus } from './layout';
+import { ORDER_PROGRESS_STEPS, getOrderStepIndex, formatMoney, normalizeOrderStatus } from './layout.ts';
 import type {
   CollectionItem,
   EmailTemplateId,
@@ -7,7 +7,7 @@ import type {
   Product,
   ReturnRequest,
   StoreSettings,
-} from '../types';
+} from '../types.ts';
 
 export interface ResolvedEmailLineItem {
   title: string;

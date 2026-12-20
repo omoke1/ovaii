@@ -1,5 +1,5 @@
-import { EDITORIAL_IMAGES } from './catalog';
-import type { EmailTemplateRecord } from '../types';
+import { EDITORIAL_IMAGES } from './catalog.ts';
+import type { EmailTemplateRecord } from '../types.ts';
 
 export const EMAIL_MERGE_TOKENS: Array<{
   token: string;

@@ -1,4 +1,4 @@
-import { INITIAL_EMAIL_TEMPLATES } from '../data/emailTemplatesSeed';
+import { INITIAL_EMAIL_TEMPLATES } from '../data/emailTemplatesSeed.ts';
 import type {
   EmailTemplateId,
   EmailTemplateRecord,
@@ -6,14 +6,14 @@ import type {
   OrderRecord,
   ReturnRequest,
   StoreSettings,
-} from '../types';
+} from '../types.ts';
 import {
   buildEmailMergeContext,
   interpolateEmailTokens,
   renderEmailPlainText,
   resolveTemplateFields,
-} from './emailRenderer';
-import { formatMoney } from './layout';
+} from './emailRenderer.ts';
+import { formatMoney } from './layout.ts';
 
 function nowLabel(): string {
   return new Date().toLocaleString('en-GB', {

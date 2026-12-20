@@ -1,4 +1,4 @@
-import type { Colourway, Product } from '../types';
+import type { Colourway, Product } from '../types.ts';
 
 export function makeVariantKey(colourId: string, size: string): string {
   return `${colourId}__${size}`;

@@ -7,8 +7,8 @@ import type {
   FooterNewsletterConfig,
   StorePageRecord,
   TopUtilityBarConfig,
-} from '../types';
-import { EDITORIAL_IMAGES, LABEL_IMAGES, SNEAKER_IMAGES } from './catalog';
+} from '../types.ts';
+import { EDITORIAL_IMAGES, LABEL_IMAGES, SNEAKER_IMAGES } from './catalog.ts';
 
 export const INITIAL_COURIERS: CourierPartner[] = [
   {

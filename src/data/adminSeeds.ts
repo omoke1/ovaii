@@ -15,8 +15,8 @@ import type {
   ReturnRequest,
   StoreSettings,
   TeamMember,
-} from '../types';
-import { EDITORIAL_IMAGES } from './catalog';
+} from '../types.ts';
+import { EDITORIAL_IMAGES } from './catalog.ts';
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeName: 'OVAII',
