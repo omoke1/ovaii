@@ -3131,28 +3131,30 @@ async function startServer(): Promise<void> {
 
   // ==================== VITE DEV / PRODUCTION STATIC ====================
 
-  if (process.env.NODE_ENV === 'production') {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (req: Request, res: Response) => {
-      if (req.path.startsWith('/api/')) {
-        res.status(404).json({ error: 'API route not found.' });
-        return;
-      }
-      const indexPath = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
-      } else {
-        res.status(404).send('Production build not found.');
-      }
-    });
-  } else {
+  // Always serve static files from dist and fallback to index.html for SPA client-side routing
+  const distDir = path.resolve(process.cwd(), 'dist');
+  app.use(express.static(distDir));
+
+  if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
+
+  app.get('*', (req: Request, res: Response) => {
+    if (req.path.startsWith('/api/')) {
+      res.status(404).json({ error: 'API route not found.' });
+      return;
+    }
+    const indexPath = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexPath)) {
+      res.sendFile(indexPath);
+    } else {
+      res.status(404).send('Production build not found. Run npm run build.');
+    }
+  });
 
   app.use('/api', (err: unknown, req: Request, res: Response, _next: express.NextFunction) => {
     console.error('[api-error]', req.method, req.path, err instanceof Error ? err.message : 'Unknown error');
