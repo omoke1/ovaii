@@ -107,12 +107,62 @@ export function HomeView({
 
   return (
     <div className="bg-white">
-      {/* 1. Split Hero — Women / Men */}
-      <section aria-label="Featured Departments" className="grid grid-cols-1 md:grid-cols-2">
+      {/* Mobile-Only Breathing Gap + Reference Editorial Hero */}
+      <div className="md:hidden">
+        <div className="h-3.5 bg-white" aria-hidden="true" />
+        <button
+          type="button"
+          onClick={() => onNavigate('new')}
+          className="group relative aspect-[3/4.1] w-full overflow-hidden text-left bg-[#ececec] block focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-neutral-950"
+        >
+          <SmartImage
+            crop={{ src: EDITORIAL_IMAGES.menCoat, objectPosition: '50% 14%' }}
+            alt="OVAII New-Season Edit outerwear editorial look"
+            loading="eager"
+            className="w-full h-full"
+            imgClassName="group-hover:scale-[1.03] transition-transform duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]"
+          />
+          <div
+            className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-transparent"
+            aria-hidden="true"
+          />
+          <div className="absolute inset-x-0 bottom-0 px-5 pb-6 flex items-center justify-between gap-4">
+            <h1 className="text-lg font-extrabold tracking-[0.03em] uppercase text-white leading-none">
+              NEW-SEASON EDIT
+            </h1>
+            <span className="text-lg font-extrabold tracking-[0.03em] uppercase text-white leading-none whitespace-nowrap shrink-0">
+              SHOP NOW
+            </span>
+          </div>
+        </button>
+
+        {/* Immediate Mobile Department Access */}
+        <div className="grid grid-cols-2 gap-3 px-4 pt-4">
+          <button
+            type="button"
+            onClick={() => onNavigate('women')}
+            className="h-11 bg-black text-white text-xs font-extrabold uppercase tracking-[0.08em] inline-flex items-center justify-center gap-1.5"
+          >
+            Shop Women
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('men')}
+            className="h-11 border border-neutral-950 text-neutral-950 text-xs font-extrabold uppercase tracking-[0.08em] inline-flex items-center justify-center gap-1.5"
+          >
+            Shop Men
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 1. Desktop Split Hero — Women / Men */}
+      <section aria-label="Featured Departments" className="hidden md:grid md:grid-cols-2">
         <button
           type="button"
           onClick={() => onNavigate('women')}
-          className="group relative aspect-[4/5] md:aspect-[4/4.2] xl:h-[72vh] w-full overflow-hidden text-left bg-[#ececec] focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-neutral-950"
+          className="group relative aspect-[4/4.2] xl:h-[72vh] w-full overflow-hidden text-left bg-[#ececec] focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-neutral-950"
         >
           <SmartImage
             crop={{ src: EDITORIAL_IMAGES.womenHero, objectPosition: '50% 16%' }}
@@ -142,7 +192,7 @@ export function HomeView({
         <button
           type="button"
           onClick={() => onNavigate('men')}
-          className="group relative aspect-[4/5] md:aspect-[4/4.2] xl:h-[72vh] w-full overflow-hidden text-left bg-[#ececec] border-t md:border-t-0 md:border-l border-white/60 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-neutral-950"
+          className="group relative aspect-[4/4.2] xl:h-[72vh] w-full overflow-hidden text-left bg-[#ececec] border-l border-white/60 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-neutral-950"
         >
           <SmartImage
             crop={{ src: EDITORIAL_IMAGES.menHero, objectPosition: '50% 18%' }}

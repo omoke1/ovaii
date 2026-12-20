@@ -195,10 +195,9 @@ export const DEFAULT_FOOTER_CONFIG: FooterConfig = {
     },
     {
       id: 'col-dash',
-      heading: 'Dashboards & Company',
+      heading: 'Company',
       links: [
         { id: 'fl-account', label: 'My Account', linkType: 'route', target: 'account' },
-        { id: 'fl-admin', label: 'Admin Portal (Staff)', linkType: 'route', target: 'admin' },
         { id: 'fl-saved', label: 'Saved Items', linkType: 'route', target: 'saved' },
         { id: 'fl-bag', label: 'Shopping Bag', linkType: 'route', target: 'bag' },
         { id: 'fl-about', label: 'About OVAII', linkType: 'page', target: 'about' },
@@ -206,7 +205,7 @@ export const DEFAULT_FOOTER_CONFIG: FooterConfig = {
     },
   ],
   brandBlurb:
-    'Contemporary womenswear, menswear, footwear, and curated labels. Express worldwide delivery and effortless 28-day returns.',
+    'UK-based fashion house rooted in African contemporary style and open to global design—tailoring, outerwear, curated labels, and worldwide delivery.',
   copyrightText: '© 2026 OVAII',
   bottomLinks: [
     { id: 'fb-privacy', label: 'Privacy & Cookies', linkType: 'page', target: 'privacy' },
@@ -306,13 +305,13 @@ export const INITIAL_STORE_PAGES: StorePageRecord[] = [
     eyebrow: 'Our Story',
     title: 'About OVAII',
     metaDescription:
-      'Discover OVAII — curated contemporary womenswear, menswear, footwear, and independent labels designed for modern wardrobes.',
+      'Discover OVAII — a UK-based fashion house rooted in African contemporary design alongside global tailoring, footwear, and independent labels.',
     bodyParagraphs: [
-      'Founded in London, OVAII brings together our in-house studio essentials under ovaii design alongside iconic global labels including Adidas, Mango, Topshop, Topman, Carhartt WIP, and New Balance.',
-      'From heavyweight organic cotton jersey and sharp winter tailoring to precision sneaker drops, every piece is vetted for fit, silhouette, and longevity.',
+      'Based in London, OVAII is a UK fashion house rooted in African contemporary aesthetics and shaped for a global wardrobe without creative boundaries. From heritage-inspired silhouettes and sharp tailoring to technical outerwear and heavyweight everyday jersey, every edit bridges culture and modern utility.',
+      'Alongside our signature ovaii pieces, we curate sought-after international labels including Adidas, Mango, Topshop, Topman, Carhartt WIP, and New Balance—delivered tracked across the UK and worldwide.',
     ],
     status: 'Published',
-    updatedAt: '18 Dec 2026',
+    updatedAt: '20 Dec 2026',
   },
 ];
 

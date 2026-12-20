@@ -112,7 +112,6 @@ export function getOrderStatusBadgeClass(status: OrderStatus): string {
 }
 
 export type TeamRole =
-  | 'Owner'
   | 'Admin'
   | 'Manager'
   | 'Inventory Manager'
@@ -120,7 +119,6 @@ export type TeamRole =
   | 'Marketing Manager';
 
 export const TEAM_ROLES: TeamRole[] = [
-  'Owner',
   'Admin',
   'Manager',
   'Inventory Manager',
@@ -129,12 +127,8 @@ export const TEAM_ROLES: TeamRole[] = [
 ];
 
 export const ROLE_ACCESS_MAP: Record<TeamRole, { summary: string; sections: AdminSection[] }> = {
-  Owner: {
-    summary: 'Full access to everything including ownership & security',
-    sections: ['overview', 'orders', 'products', 'collections', 'brands', 'blog', 'pages', 'emails', 'customers', 'marketing', 'analytics', 'team', 'settings'],
-  },
   Admin: {
-    summary: 'Manage most store operations',
+    summary: 'Full administrative access including team, billing & security',
     sections: ['overview', 'orders', 'products', 'collections', 'brands', 'blog', 'pages', 'emails', 'customers', 'marketing', 'analytics', 'team', 'settings'],
   },
   Manager: {
@@ -156,8 +150,7 @@ export const ROLE_ACCESS_MAP: Record<TeamRole, { summary: string; sections: Admi
 };
 
 export function normalizeTeamRole(role: string): TeamRole {
-  if (role === 'Super Admin' || role === 'Owner') return 'Owner';
-  if (role === 'Admin') return 'Admin';
+  if (role === 'Super Admin' || role === 'Owner' || role === 'Admin') return 'Admin';
   if (role === 'Manager') return 'Manager';
   if (role === 'Merchandising' || role === 'Inventory Manager') return 'Inventory Manager';
   if (role === 'Fulfillment' || role === 'Order Manager') return 'Order Manager';

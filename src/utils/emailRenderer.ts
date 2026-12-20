@@ -55,6 +55,7 @@ export function buildEmailMergeContext(params: {
   collection?: CollectionItem | null;
   customerName?: string;
   customerEmail?: string;
+  otpCode?: string;
   outcome?: 'Approved' | 'Rejected';
 }): ResolvedEmailContext {
   const {
@@ -66,12 +67,13 @@ export function buildEmailMergeContext(params: {
     collection,
     customerName,
     customerEmail,
+    otpCode,
     outcome = 'Approved',
   } = params;
 
   const resolvedCustomerName =
-    order?.customerName || returnRequest?.customerName || customerName || 'Clara Bennett';
-  const resolvedFirstName = resolvedCustomerName.split(' ')[0] || 'Clara';
+    order?.customerName || returnRequest?.customerName || customerName || 'Valued Customer';
+  const resolvedFirstName = resolvedCustomerName.split(' ')[0] || 'there';
   const resolvedOrderNum = order?.orderNumber || returnRequest?.orderNumber || 'OV-482910';
   const resolvedCourier = order?.courier || 'DHL Express';
   const resolvedTracking = order?.trackingNumber || 'DHL-88412093';
@@ -125,7 +127,7 @@ export function buildEmailMergeContext(params: {
     store_phone: settings.storePhone || '+44 20 7946 0821',
     customer_name: resolvedCustomerName,
     customer_first_name: resolvedFirstName,
-    customer_email: order?.email || returnRequest?.email || customerEmail || 'clara@ovaii.com',
+    customer_email: order?.email || returnRequest?.email || customerEmail || settings.storeEmail || 'support@ovaii.com',
     order_number: resolvedOrderNum,
     order_total: formatMoney(resolvedTotal, settings.currency),
     order_subtotal: formatMoney(resolvedSubtotal, settings.currency),
@@ -133,7 +135,7 @@ export function buildEmailMergeContext(params: {
     tracking_number: resolvedTracking,
     eta: resolvedEta,
     tracking_url: resolvedTrackingUrl,
-    otp_code: '492817',
+    otp_code: otpCode || '492817',
     return_id: returnRequest?.id || 'RMA-2041',
     return_status: returnRequest?.status || outcome,
     refund_amount: formatMoney(items[0]?.unitPrice ?? 64, settings.currency),
@@ -153,7 +155,7 @@ export function buildEmailMergeContext(params: {
     trackingNumber: resolvedTracking,
     eta: resolvedEta,
     trackingUrl: resolvedTrackingUrl,
-    otpCode: '492817',
+    otpCode: otpCode || '492817',
     recommendations: products.slice(2, 5),
   };
 }
@@ -232,12 +234,15 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function resolveEmailAssetUrl(rawUrl: string | undefined): string {
+function resolveEmailAssetUrl(rawUrl: string | undefined, baseUrl?: string): string {
   const clean = (rawUrl || '').trim();
   if (!clean) return '';
   if (/^(https?:|data:|cid:)/i.test(clean)) return clean;
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}${clean.startsWith('/') ? '' : '/'}${clean}`;
+  const origin =
+    baseUrl?.replace(/\/+$/, '') ||
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  if (origin) {
+    return `${origin}${clean.startsWith('/') ? '' : '/'}${clean}`;
   }
   return clean;
 }
@@ -246,7 +251,8 @@ export function renderEmailHtml(
   tpl: EmailTemplateRecord,
   ctx: ResolvedEmailContext,
   settings: StoreSettings,
-  outcome: 'Approved' | 'Rejected' = 'Approved'
+  outcome: 'Approved' | 'Rejected' = 'Approved',
+  baseUrl?: string
 ): string {
   const fields = resolveTemplateFields(tpl, outcome);
   const storeName = escapeHtml(settings.storeName || 'OVAII');
@@ -265,13 +271,16 @@ export function renderEmailHtml(
     )
     .join('');
 
-  const resolvedHeroSrc = resolveEmailAssetUrl(tpl.heroImageUrl || (ctx.items[0]?.imageSrc));
+  const resolvedHeroSrc = resolveEmailAssetUrl(
+    tpl.heroImageUrl || (!tpl.showOrderSummary ? ctx.items[0]?.imageSrc : ''),
+    baseUrl
+  );
   const heroHtml =
     tpl.showHeroBanner && resolvedHeroSrc
       ? `<tr>
           <td style="padding:0;line-height:0;font-size:0;background-color:#e9e9e9;">
-            <a href="${escapeHtml(resolveEmailAssetUrl(tpl.ctaUrl || '/new'))}" style="text-decoration:none;">
-              <img src="${escapeHtml(resolvedHeroSrc)}" width="600" alt="${headline}" style="display:block;width:100%;max-width:600px;height:auto;max-height:450px;object-fit:cover;border:0;" />
+            <a href="${escapeHtml(resolveEmailAssetUrl(tpl.ctaUrl || '/new', baseUrl))}" style="text-decoration:none;">
+              <img src="${escapeHtml(resolvedHeroSrc)}" width="600" alt="${headline}" style="display:block;width:100%;max-width:600px;height:auto;max-height:460px;object-fit:cover;border:0;" />
             </a>
           </td>
         </tr>`
@@ -280,9 +289,22 @@ export function renderEmailHtml(
   const otpHtml = tpl.showVerificationCode
     ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0;background-color:#f4f4f4;border:1px solid #e5e5e5;">
         <tr>
-          <td align="center" style="padding:22px 16px;">
-            <div style="font-size:10px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#737373;margin-bottom:8px;">ONE-TIME VERIFICATION CODE</div>
-            <div style="font-family:Courier,monospace;font-size:32px;font-weight:800;letter-spacing:0.28em;color:#0a0a0a;">${escapeHtml(ctx.otpCode)}</div>
+          <td align="center" style="padding:24px 16px;">
+            <div style="font-size:10px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#737373;margin-bottom:12px;">ONE-TIME VERIFICATION CODE</div>
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0" align="center" style="margin:0 auto;background-color:#ffffff;border:1px dashed #a3a3a3;">
+              <tr>
+                <td align="center" valign="middle" style="padding:12px 18px 12px 24px;">
+                  <code style="font-family:'Courier New',Courier,monospace;font-size:32px;font-weight:800;letter-spacing:0.26em;color:#0a0a0a;-webkit-user-select:all;-moz-user-select:all;-ms-user-select:all;user-select:all;cursor:pointer;">${escapeHtml(ctx.otpCode)}</code>
+                </td>
+                <td align="center" valign="middle" style="padding:12px 18px 12px 4px;border-left:1px solid #e5e5e5;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0a0a0a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                  </svg>
+                </td>
+              </tr>
+            </table>
+            <div style="font-size:11px;font-weight:600;color:#525252;margin-top:10px;">Tap or click the code above to select &amp; copy</div>
           </td>
         </tr>
       </table>`
@@ -303,7 +325,7 @@ export function renderEmailHtml(
           </tr>
           ${ctx.items
             .map((item) => {
-              const itemImgSrc = resolveEmailAssetUrl(item.imageSrc);
+              const itemImgSrc = resolveEmailAssetUrl(item.imageSrc, baseUrl);
               const sizeLabel = item.size ? item.size.split(' - ')[0] : '';
               return `<tr>
                 <td style="padding:14px 20px;border-bottom:1px solid #f2f2f2;">
@@ -365,7 +387,7 @@ export function renderEmailHtml(
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="table-layout:fixed;margin-top:14px;">
               <tr>
                 ${ORDER_PROGRESS_STEPS.map((_, idx) => {
-                  const done = idx <= ctx.orderStatusStep;
+                  const done = isDeliveredState ? idx <= 4 : idx <= ctx.orderStatusStep;
                   return `<td width="20%" style="padding:0 2px;">
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                       <tr>
@@ -377,8 +399,8 @@ export function renderEmailHtml(
               </tr>
               <tr>
                 ${ORDER_PROGRESS_STEPS.map((s, idx) => {
-                  const done = idx <= ctx.orderStatusStep;
-                  const isCurrent = idx === ctx.orderStatusStep;
+                  const done = isDeliveredState ? idx <= 4 : idx <= ctx.orderStatusStep;
+                  const isCurrent = isDeliveredState ? idx === 4 : idx === ctx.orderStatusStep;
                   return `<td width="20%" align="center" valign="top" style="padding:6px 1px 0;font-size:10px;line-height:1.3;font-weight:${done ? '700' : '400'};color:${isCurrent ? '#018849' : done ? '#0a0a0a' : '#a3a3a3'};">
                     ${escapeHtml(s.label)}
                   </td>`;
@@ -416,7 +438,7 @@ export function renderEmailHtml(
                   ${ctx.recommendations
                     .slice(0, 2)
                     .map((rec, idx) => {
-                      const recImg = resolveEmailAssetUrl(rec.image.src);
+                      const recImg = resolveEmailAssetUrl(rec.image.src, baseUrl);
                       const padLeft = idx === 0 ? '0' : '8px';
                       const padRight = idx === 1 ? '0' : '8px';
                       return `<td width="50%" valign="top" style="padding:0 ${padRight} 0 ${padLeft};">
@@ -440,27 +462,42 @@ export function renderEmailHtml(
 
   const ctaLabel = escapeHtml(interpolateEmailTokens(fields.ctaLabel, ctx.vars));
   const rawCtaUrl = interpolateEmailTokens(tpl.ctaUrl, ctx.vars);
-  const ctaUrl = escapeHtml(resolveEmailAssetUrl(rawCtaUrl) || '#');
+  const ctaUrl = escapeHtml(resolveEmailAssetUrl(rawCtaUrl, baseUrl) || resolveEmailAssetUrl('/', baseUrl) || '#');
   const footerNote = escapeHtml(interpolateEmailTokens(tpl.footerNote, ctx.vars));
 
+  const headerBg =
+    tpl.headerTheme === 'emerald'
+      ? '#018849'
+      : tpl.headerTheme === 'minimal'
+        ? '#ffffff'
+        : '#0a0a0a';
+  const headerLogoColor = tpl.headerTheme === 'minimal' ? '#0a0a0a' : '#ffffff';
+  const headerLinkColor = tpl.headerTheme === 'minimal' ? '#525252' : '#d4d4d4';
+  const headerActiveColor = tpl.headerTheme === 'minimal' ? '#0a0a0a' : '#ffffff';
+  const headerBorder = tpl.headerTheme === 'minimal' ? 'border-bottom:1px solid #e5e5e5;' : '';
+
+  const homeUrl = escapeHtml(resolveEmailAssetUrl('/', baseUrl) || '#');
+  const womenUrl = escapeHtml(resolveEmailAssetUrl('/women', baseUrl) || '#');
+  const menUrl = escapeHtml(resolveEmailAssetUrl('/men', baseUrl) || '#');
+  const collectionsUrl = escapeHtml(resolveEmailAssetUrl('/collections', baseUrl) || '#');
+  const newUrl = escapeHtml(resolveEmailAssetUrl('/new', baseUrl) || '#');
+  const faqUrl = escapeHtml(resolveEmailAssetUrl('/faq', baseUrl) || '#');
+  const accountUrl = escapeHtml(resolveEmailAssetUrl('/account', baseUrl) || '#');
+  const igUrl = escapeHtml(settings.socialInstagram || 'https://instagram.com/ovaii');
+  const ttUrl = escapeHtml(settings.socialTiktok || 'https://tiktok.com/@ovaii');
+
   return `<!doctype html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <meta name="x-apple-disable-message-reformatting" />
   <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no" />
-  <meta name="color-scheme" content="light dark" />
-  <meta name="supported-color-schemes" content="light dark" />
   <title>${escapeHtml(interpolateEmailTokens(fields.subject, ctx.vars))}</title>
-  <!--[if mso]>
-  <noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript>
-  <style>table,td,div,p,a,h1,h2{font-family:Arial,Helvetica,sans-serif !important;}</style>
-  <![endif]-->
   <style>
     body, table, td, a { -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
-    table, td { mso-table-lspace:0pt; mso-table-rspace:0pt; }
+    table, td { border-collapse:collapse; }
     img { -ms-interpolation-mode:bicubic; border:0; outline:none; text-decoration:none; }
     a[x-apple-data-detectors] { color:inherit !important; text-decoration:none !important; }
 
@@ -468,7 +505,7 @@ export function renderEmailHtml(
       .container { width:100% !important; }
       .pad-outer { padding:0 !important; }
       .pad-x     { padding-left:20px !important; padding-right:20px !important; }
-      .h1        { font-size:32px !important; line-height:36px !important; }
+      .h1        { font-size:30px !important; line-height:34px !important; }
       .nav-link  { padding:0 8px !important; }
       .btn-full a { display:block !important; text-align:center !important; }
     }
@@ -476,32 +513,30 @@ export function renderEmailHtml(
 </head>
 <body style="margin:0;padding:0;background-color:#ececec;font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;color:#0a0a0a;">
 
-  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">
+  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">
     ${preheader}
-    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
   </div>
 
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#ececec;">
     <tr>
       <td align="center" class="pad-outer" style="padding:24px 10px;">
 
-        <!--[if mso]><table role="presentation" width="600" align="center" cellspacing="0" cellpadding="0" border="0"><tr><td><![endif]-->
         <table role="presentation" class="container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:600px;max-width:600px;background-color:#ffffff;">
 
           <!-- HEADER -->
           <tr>
-            <td align="center" bgcolor="#0a0a0a" style="background-color:#0a0a0a;padding:24px 20px 0;">
-              <a href="#" style="text-decoration:none;">
-                <span style="font-size:26px;font-weight:800;letter-spacing:0.2em;color:#ffffff;text-transform:lowercase;">${storeName.toLowerCase()}</span>
+            <td align="center" bgcolor="${headerBg}" style="background-color:${headerBg};padding:24px 20px 0;">
+              <a href="${homeUrl}" style="text-decoration:none;">
+                <span style="font-size:26px;font-weight:800;letter-spacing:0.2em;color:${headerLogoColor};text-transform:lowercase;">${storeName.toLowerCase()}</span>
               </a>
             </td>
           </tr>
           <tr>
-            <td align="center" bgcolor="#0a0a0a" style="background-color:#0a0a0a;padding:14px 12px 20px;font-size:12px;line-height:16px;">
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Women</a>
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Men</a>
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Outerwear</a>
-              <a class="nav-link" href="#" style="color:#ffffff;text-decoration:underline;padding:0 12px;font-weight:800;">New in</a>
+            <td align="center" bgcolor="${headerBg}" style="background-color:${headerBg};padding:14px 12px 20px;font-size:12px;line-height:16px;${headerBorder}">
+              <a class="nav-link" href="${womenUrl}" style="color:${headerLinkColor};text-decoration:none;padding:0 12px;font-weight:600;">Women</a>
+              <a class="nav-link" href="${menUrl}" style="color:${headerLinkColor};text-decoration:none;padding:0 12px;font-weight:600;">Men</a>
+              <a class="nav-link" href="${collectionsUrl}" style="color:${headerLinkColor};text-decoration:none;padding:0 12px;font-weight:600;">Collections</a>
+              <a class="nav-link" href="${newUrl}" style="color:${headerActiveColor};text-decoration:underline;padding:0 12px;font-weight:800;">New in</a>
             </td>
           </tr>
 
@@ -509,91 +544,9 @@ export function renderEmailHtml(
 
           <!-- CONTENT BODY -->
           <tr>
-            <td class="pad-x" style="padding:44px 40px 12px;">
+            <td class="pad-x" style="padding:40px 40px 12px;">
               <div style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:${accent};margin-bottom:10px;">${eyebrow}</div>
-              <h1 class="h1" style="margin:0;font-size:40px;line-height:44px;font-weight:800;letter-spacing:-0.03em;color:#0a0a0a;">${headline}</h1>
-            </td>
-          </tr>
-          <tr>
-            <td class="pad-x" style="padding:16px 40px 0;">
-              <p style="margin:0 0 16px;font-size:16px;line-height:24px;font-weight:700;color:#0a0a0a;">${greeting}</p>
-              ${paragraphs}
-            </td>
-          </tr>
-
-
-
-
-
-
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
-  <meta name="x-apple-disable-message-reformatting" />
-  <meta name="format-detection" content="telephone=no,address=no,email=no,date=no,url=no" />
-  <meta name="color-scheme" content="light dark" />
-  <meta name="supported-color-schemes" content="light dark" />
-  <title>${escapeHtml(interpolateEmailTokens(fields.subject, ctx.vars))}</title>
-  <!--[if mso]>
-  <noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript>
-  <style>table,td,div,p,a,h1,h2{font-family:Arial,Helvetica,sans-serif !important;}</style>
-  <![endif]-->
-  <style>
-    body, table, td, a { -webkit-text-size-adjust:100%; -ms-text-size-adjust:100%; }
-    table, td { mso-table-lspace:0pt; mso-table-rspace:0pt; }
-    img { -ms-interpolation-mode:bicubic; border:0; outline:none; text-decoration:none; }
-    a[x-apple-data-detectors] { color:inherit !important; text-decoration:none !important; }
-
-    @media only screen and (max-width:620px) {
-      .container { width:100% !important; }
-      .pad-outer { padding:0 !important; }
-      .pad-x     { padding-left:20px !important; padding-right:20px !important; }
-      .h1        { font-size:32px !important; line-height:36px !important; }
-      .nav-link  { padding:0 8px !important; }
-      .btn-full a { display:block !important; text-align:center !important; }
-    }
-  </style>
-</head>
-<body style="margin:0;padding:0;background-color:#ececec;font-family:'Plus Jakarta Sans',Arial,Helvetica,sans-serif;color:#0a0a0a;">
-
-  <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">
-    ${preheader}
-    &#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;&#847;&zwnj;&nbsp;
-  </div>
-
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#ececec;">
-    <tr>
-      <td align="center" class="pad-outer" style="padding:24px 10px;">
-
-        <!--[if mso]><table role="presentation" width="600" align="center" cellspacing="0" cellpadding="0" border="0"><tr><td><![endif]-->
-        <table role="presentation" class="container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:600px;max-width:600px;background-color:#ffffff;">
-
-          <!-- HEADER -->
-          <tr>
-            <td align="center" bgcolor="#0a0a0a" style="background-color:#0a0a0a;padding:24px 20px 0;">
-              <a href="#" style="text-decoration:none;">
-                <span style="font-size:26px;font-weight:800;letter-spacing:0.2em;color:#ffffff;text-transform:lowercase;">${storeName.toLowerCase()}</span>
-              </a>
-            </td>
-          </tr>
-          <tr>
-            <td align="center" bgcolor="#0a0a0a" style="background-color:#0a0a0a;padding:14px 12px 20px;font-size:12px;line-height:16px;">
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Women</a>
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Men</a>
-              <a class="nav-link" href="#" style="color:#d4d4d4;text-decoration:none;padding:0 12px;font-weight:600;">Outerwear</a>
-              <a class="nav-link" href="#" style="color:#ffffff;text-decoration:underline;padding:0 12px;font-weight:800;">New in</a>
-            </td>
-          </tr>
-
-          ${heroHtml}
-
-          <!-- CONTENT BODY -->
-          <tr>
-            <td class="pad-x" style="padding:44px 40px 12px;">
-              <div style="font-size:11px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:${accent};margin-bottom:10px;">${eyebrow}</div>
-              <h1 class="h1" style="margin:0;font-size:40px;line-height:44px;font-weight:800;letter-spacing:-0.03em;color:#0a0a0a;">${headline}</h1>
+              <h1 class="h1" style="margin:0;font-size:38px;line-height:42px;font-weight:800;letter-spacing:-0.03em;color:#0a0a0a;">${headline}</h1>
             </td>
           </tr>
           <tr>
@@ -614,15 +567,7 @@ export function renderEmailHtml(
                 <table role="presentation" class="btn-full" cellspacing="0" cellpadding="0" border="0">
                   <tr>
                     <td align="center" bgcolor="${accent}" style="background-color:${accent};">
-                      <!--[if mso]>
-                      <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${ctaUrl}" style="height:52px;v-text-anchor:middle;width:280px;" arcsize="0%" stroke="f" fillcolor="${accent}">
-                        <w:anchorlock/>
-                        <center style="color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;">${ctaLabel}</center>
-                      </v:roundrect>
-                      <![endif]-->
-                      <!--[if !mso]><!-->
-                      <a href="${ctaUrl}" style="display:inline-block;background-color:${accent};color:#ffffff;font-size:15px;font-weight:800;line-height:20px;letter-spacing:0.01em;text-decoration:none;padding:16px 40px;mso-hide:all;">${ctaLabel}</a>
-                      <!--<![endif]-->
+                      <a href="${ctaUrl}" style="display:inline-block;background-color:${accent};color:#ffffff;font-size:15px;font-weight:800;line-height:20px;letter-spacing:0.01em;text-decoration:none;padding:15px 38px;">${ctaLabel}</a>
                     </td>
                   </tr>
                 </table>
@@ -650,21 +595,19 @@ export function renderEmailHtml(
             <td align="center" bgcolor="#f6f6f6" style="background-color:#f6f6f6;border-top:1px solid #e5e5e5;padding:28px 24px 32px;font-size:12px;line-height:19px;color:#737373;">
               <div style="font-size:15px;font-weight:800;letter-spacing:0.18em;color:#0a0a0a;margin-bottom:10px;">${storeName.toLowerCase()}</div>
               <div style="margin-bottom:12px;">
-                <a href="#" style="color:#404040;text-decoration:underline;">Instagram</a>&nbsp;&nbsp;&nbsp;
-                <a href="#" style="color:#404040;text-decoration:underline;">TikTok</a>&nbsp;&nbsp;&nbsp;
-                <a href="#" style="color:#404040;text-decoration:underline;">Help centre</a>
+                <a href="${igUrl}" style="color:#404040;text-decoration:underline;">Instagram</a>&nbsp;&nbsp;&nbsp;
+                <a href="${ttUrl}" style="color:#404040;text-decoration:underline;">TikTok</a>&nbsp;&nbsp;&nbsp;
+                <a href="${faqUrl}" style="color:#404040;text-decoration:underline;">Help centre</a>
               </div>
               <div>Support: <a href="mailto:${supportEmail}" style="color:#404040;">${supportEmail}</a></div>
               <div style="margin-top:10px;">${footerNote}</div>
               <div style="margin-top:10px;">
-                <a href="#" style="color:#737373;text-decoration:underline;">Email preferences</a>&nbsp;&nbsp;&nbsp;
-                <a href="#" style="color:#737373;text-decoration:underline;">Unsubscribe</a>
+                <a href="${accountUrl}" style="color:#737373;text-decoration:underline;">Account preferences</a>
               </div>
             </td>
           </tr>
 
         </table>
-        <!--[if mso]></td></tr></table><![endif]-->
 
       </td>
     </tr>

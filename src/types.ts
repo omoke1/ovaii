@@ -371,6 +371,7 @@ export interface CustomerProfile {
   preferredDept: Department;
   preferredSize: string;
   marketingOptIn: boolean;
+  hasPassword?: boolean;
 }
 
 export interface CustomerAddress {

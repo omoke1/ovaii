@@ -13,7 +13,8 @@ interface BagPageProps {
   savedIds: string[];
   recentlyViewedIds: string[];
   promoApplied: boolean;
-  onApplyPromo: (code: string) => boolean;
+  appliedPromo?: { code: string; type: 'percent' | 'fixed'; value: number } | null;
+  onApplyPromo: (code: string, subtotal: number) => Promise<{ valid: boolean; error?: string }>;
   onUpdateQty: (key: string, delta: number) => void;
   onUpdateSize: (key: string, newSize: string) => void;
   onRemoveItem: (key: string) => void;
@@ -31,6 +32,7 @@ export function BagPage({
   savedIds,
   recentlyViewedIds,
   promoApplied,
+  appliedPromo,
   onApplyPromo,
   onUpdateQty,
   onUpdateSize,
@@ -41,8 +43,11 @@ export function BagPage({
   onQuickAdd,
   onNavigate,
 }: BagPageProps) {
-  const [promoInput, setPromoInput] = useState(promoApplied ? settings.promoCode : '');
+  const [promoInput, setPromoInput] = useState(
+    promoApplied ? (appliedPromo?.code || settings.promoCode) : ''
+  );
   const [promoError, setPromoError] = useState('');
+  const [applyingPromo, setApplyingPromo] = useState(false);
   const [fitSizes, setFitSizes] = useState<Record<string, string>>({});
 
   const detailedItems = items
@@ -58,7 +63,14 @@ export function BagPage({
     (sum, entry) => sum + entry.product.price * entry.quantity,
     0
   );
-  const discount = promoApplied ? subtotal * (settings.promoDiscountPercent / 100) : 0;
+  const discount = promoApplied
+    ? appliedPromo
+      ? appliedPromo.type === 'percent'
+        ? subtotal * (appliedPromo.value / 100)
+        : Math.min(subtotal, appliedPromo.value)
+      : subtotal * (settings.promoDiscountPercent / 100)
+    : 0;
+  const activePromoLabel = appliedPromo?.code || settings.promoCode;
   const afterDiscount = Math.max(0, subtotal - discount);
   const shipping =
     detailedItems.length === 0 || afterDiscount >= settings.freeDeliveryThreshold
@@ -83,12 +95,20 @@ export function BagPage({
     .filter((p): p is Product => Boolean(p))
     .slice(0, 4);
 
-  const handlePromo = (e: FormEvent) => {
+  const handlePromo = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = onApplyPromo(promoInput);
-    setPromoError(
-      ok ? '' : `Invalid code. Use ${settings.promoCode} for ${settings.promoDiscountPercent}% off.`
-    );
+    setPromoError('');
+    setApplyingPromo(true);
+    try {
+      const res = await onApplyPromo(promoInput, subtotal);
+      if (!res.valid) {
+        setPromoError(res.error || 'Invalid or inactive promo code.');
+      }
+    } catch (err) {
+      setPromoError(err instanceof Error ? err.message : 'Unable to verify promo code.');
+    } finally {
+      setApplyingPromo(false);
+    }
   };
 
   if (detailedItems.length === 0) {
@@ -274,7 +294,7 @@ export function BagPage({
               </div>
               {discount > 0 && (
                 <div className="flex justify-between text-[#018849] font-semibold">
-                  <span>Promo ({settings.promoCode})</span>
+                  <span>Promo ({activePromoLabel})</span>
                   <span>-${discount.toFixed(2)}</span>
                 </div>
               )}
@@ -299,15 +319,22 @@ export function BagPage({
                 />
                 <button
                   type="submit"
-                  className="px-4 h-10 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em] hover:bg-neutral-800 transition-colors"
+                  disabled={applyingPromo}
+                  className="px-4 h-10 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em] hover:bg-neutral-800 transition-colors disabled:opacity-60"
                 >
-                  Apply
+                  {applyingPromo ? '...' : 'Apply'}
                 </button>
               </div>
               {promoError && <p className="text-xs text-[#d01345] font-medium">{promoError}</p>}
               {promoApplied && (
                 <p className="text-xs text-[#018849] font-semibold">
-                  Code {settings.promoCode} applied — {settings.promoDiscountPercent}% off!
+                  Code {activePromoLabel} applied —{' '}
+                  {appliedPromo
+                    ? appliedPromo.type === 'percent'
+                      ? `${appliedPromo.value}% off`
+                      : `$${appliedPromo.value.toFixed(2)} off`
+                    : `${settings.promoDiscountPercent}% off`}
+                  !
                 </p>
               )}
             </form>

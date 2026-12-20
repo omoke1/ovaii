@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   LogOut,
   MapPin,
+  Menu,
   MessageCircle,
   Package,
   Printer,
@@ -57,6 +58,7 @@ interface AccountPageProps {
   isSignedIn: boolean;
   onSetSignedIn: (signedIn: boolean) => void;
   onUpdateProfile: (patch: Partial<CustomerProfile>) => void;
+  onUpdatePassword?: (payload: { currentPassword?: string; newPassword: string }) => Promise<void>;
   onAddAddress: (addr: CustomerAddress) => void;
   onUpdateAddress: (id: string, patch: Partial<CustomerAddress>) => void;
   onDeleteAddress: (id: string) => void;
@@ -97,6 +99,7 @@ export function AccountPage({
   isSignedIn,
   onSetSignedIn,
   onUpdateProfile,
+  onUpdatePassword,
   onAddAddress,
   onUpdateAddress,
   onDeleteAddress,
@@ -117,6 +120,7 @@ export function AccountPage({
   const [invoiceOrder, setInvoiceOrder] = useState<OrderRecord | null>(null);
   const [returnPreselectOrder, setReturnPreselectOrder] = useState<string | null>(null);
   const [restockRequested, setRestockRequested] = useState<string[]>([]);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const widthClass = containerWidthClass(settings.pageWidths?.account ?? 'contained', 'max-w-[1220px]');
 
@@ -170,7 +174,7 @@ export function AccountPage({
     `Hi OVAII Support, I need help with my account (${profile.email}).`
   )}`;
 
-  // Minimal guest sign-in screen when signed out
+  // Redirect notice when signed out
   if (!isSignedIn) {
     return (
       <div className="bg-[#f4f4f4] min-h-[75vh] py-14 px-4">
@@ -179,20 +183,12 @@ export function AccountPage({
             <p className="text-3xl font-extrabold tracking-[-0.07em] text-neutral-950 leading-none">
               OVAII
             </p>
-            <h1 className="text-lg font-extrabold text-neutral-950 mt-4">Sign in to your account</h1>
+            <h1 className="text-lg font-extrabold text-neutral-950 mt-4">Account session required</h1>
             <p className="text-xs text-neutral-600 mt-1.5 leading-relaxed">
-              Manage your orders, wishlist, addresses, and returns. Your {savedIds.length} guest saved{' '}
-              {savedIds.length === 1 ? 'item will' : 'items will'} sync automatically when you sign in.
+              Sign in to manage your orders, wishlist, addresses, and returns.
             </p>
           </div>
           <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => onSetSignedIn(true)}
-              className="w-full h-11 bg-[#018849] hover:bg-[#006d3a] text-white text-xs font-extrabold uppercase tracking-[0.06em]"
-            >
-              Continue as {profile.name}
-            </button>
             <button
               type="button"
               onClick={() => onNavigate('track')}
@@ -243,46 +239,139 @@ export function AccountPage({
     >
       <div className={`${widthClass}`}>
         <div className="flex flex-col lg:flex-row gap-6 items-start">
-          {/* Mobile Horizontal Nav */}
-          <aside className="lg:hidden w-full bg-white border border-neutral-200 overflow-hidden">
-            <div className="p-4 border-b border-neutral-200 flex items-center justify-between">
-              <div>
+          {/* Mobile Top Bar with Hamburger Menu */}
+          <div className="lg:hidden w-full bg-white border border-neutral-200 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open account menu"
+                aria-expanded={mobileNavOpen}
+                className="w-10 h-10 -ml-1 flex items-center justify-center border border-neutral-200 text-neutral-950 hover:bg-neutral-100 shrink-0"
+              >
+                <Menu className="w-5 h-5 stroke-[2]" />
+              </button>
+              <div className="min-w-0">
                 <p className="text-xl font-extrabold tracking-[-0.07em] leading-none text-neutral-950">
                   OVAII
                 </p>
-                <p className="text-[11px] text-neutral-500 mt-1">Welcome back, {firstName}</p>
+                <p className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                  {navItems.find((n) => n.id === tab)?.label ?? 'Account'} · {firstName}
+                </p>
               </div>
             </div>
-            <nav className="p-2 flex gap-0.5 overflow-x-auto no-scrollbar">
-              {navItems.map(({ id, label, icon: Icon, badge }) => {
-                const active = tab === id;
-                return (
+            <button
+              type="button"
+              onClick={() => onNavigate('bag')}
+              className="h-9 px-3 bg-neutral-950 text-white text-[11px] font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>({bagCount})</span>
+            </button>
+          </div>
+
+          {/* Mobile Slide-Out Account Drawer */}
+          {mobileNavOpen && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Account navigation menu"
+              className="lg:hidden fixed inset-0 z-50 flex bg-black/55"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              <aside
+                className="w-[82%] max-w-[300px] bg-white h-full flex flex-col shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 py-4 border-b border-neutral-200 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-2xl font-extrabold tracking-[-0.07em] leading-none text-neutral-950">
+                      OVAII
+                    </p>
+                    <p className="text-xs font-bold text-neutral-900 mt-1.5 truncate">
+                      {profile.name}
+                    </p>
+                    <p className="text-[11px] text-neutral-500 truncate">{profile.email}</p>
+                  </div>
                   <button
-                    key={id}
                     type="button"
-                    onClick={() => setTab(id)}
-                    className={`flex items-center gap-2 px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
-                      active
-                        ? 'bg-neutral-950 text-white'
-                        : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950'
-                    }`}
+                    onClick={() => setMobileNavOpen(false)}
+                    aria-label="Close account menu"
+                    className="w-9 h-9 flex items-center justify-center border border-neutral-200 text-neutral-700 hover:bg-neutral-100 shrink-0"
                   >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span>{label}</span>
-                    {badge !== undefined && badge > 0 && (
-                      <span
-                        className={`px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
-                          active ? 'bg-[#018849] text-white' : 'bg-neutral-100 text-neutral-700'
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <nav className="p-2 flex-1 overflow-y-auto flex flex-col gap-0.5">
+                  {navItems.map(({ id, label, icon: Icon, badge }) => {
+                    const active = tab === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          setTab(id);
+                          setMobileNavOpen(false);
+                        }}
+                        className={`flex items-center gap-3 px-4 py-3 text-sm font-semibold text-left transition-colors ${
+                          active
+                            ? 'bg-neutral-950 text-white'
+                            : 'text-neutral-800 hover:bg-neutral-100 hover:text-neutral-950'
                         }`}
                       >
-                        {badge}
-                      </span>
-                    )}
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 truncate">{label}</span>
+                        {badge !== undefined && badge > 0 && (
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                              active ? 'bg-[#018849] text-white' : 'bg-neutral-100 text-neutral-700'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
+
+                <div className="border-t border-neutral-200 p-3 space-y-1 bg-neutral-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      onNavigate('home');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-neutral-800 hover:bg-white transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                    <span>View Storefront</span>
                   </button>
-                );
-              })}
-            </nav>
-          </aside>
+                  <a
+                    href={whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-[#018849] hover:bg-white transition-colors"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                    <span>WhatsApp support</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      onSetSignedIn(false);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-rose-600 hover:bg-white transition-colors"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              </aside>
+            </div>
+          )}
 
           {/* Desktop Draggable & Collapsible Sidebar */}
           <ResizableSidebar
@@ -954,6 +1043,7 @@ export function AccountPage({
               <AccountPersonalInfoSection
                 profile={profile}
                 onUpdateProfile={onUpdateProfile}
+                onUpdatePassword={onUpdatePassword}
               />
             )}
 

@@ -95,14 +95,15 @@ export function OrderTrackingPanel({
         <div className="pt-2 pb-1">
           <div className="grid grid-cols-5 gap-1 sm:gap-2 relative">
             {ORDER_PROGRESS_STEPS.map((step, idx) => {
-              const completed = idx < currentStep;
-              const active = idx === currentStep;
+              const isDelivered = status === 'Delivered';
+              const completed = isDelivered ? idx <= 4 : idx < currentStep;
+              const active = isDelivered ? idx === 4 : idx === currentStep;
               return (
                 <div key={step.key} className="flex flex-col items-center text-center relative">
                   {idx > 0 && (
                     <div
                       className={`hidden sm:block absolute top-[15px] -left-1/2 w-full h-[2px] -z-0 ${
-                        idx <= currentStep ? 'bg-[#018849]' : 'bg-neutral-200'
+                        isDelivered || idx <= currentStep ? 'bg-[#018849]' : 'bg-neutral-200'
                       }`}
                       aria-hidden="true"
                     />

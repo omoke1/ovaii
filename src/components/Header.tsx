@@ -35,6 +35,32 @@ import type {
 } from '../types';
 import { SmartImage } from './SmartImage';
 
+function FestiveUserIcon({ className = 'w-[22px] h-[22px]' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 26 26"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M5.5 22.5C5.5 18.6 8.85 16 13 16C17.15 16 20.5 18.6 20.5 22.5"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <circle cx="13" cy="10.2" r="3.7" stroke="currentColor" strokeWidth="1.9" />
+      <path
+        d="M8.7 7.6C9.3 4.2 12.1 2.2 15.6 2.8C17.6 3.1 19 4.3 19.7 5.7C18.3 5.3 17.3 5.9 16.9 7.2L8.7 7.6Z"
+        fill="#d91b3c"
+      />
+      <rect x="8.1" y="6.7" width="9.4" height="2.1" rx="1.05" fill="#ffffff" />
+      <circle cx="19.9" cy="6.2" r="1.45" fill="#ffffff" />
+    </svg>
+  );
+}
+
 interface HeaderProps {
   route: RoutePath;
   products: Product[];
@@ -471,9 +497,9 @@ export function Header({
   searchQuery,
   onSearchChange,
   onSearchSubmit,
-  isSignedIn = true,
+  isSignedIn = false,
   adminSignedIn = false,
-  customerName = 'Alex Morgan',
+  customerName = '',
   onSetSignedIn,
   topUtilityBar = DEFAULT_TOP_UTILITY_BAR,
   onCurrencyChange,
@@ -674,8 +700,13 @@ export function Header({
     }
   };
 
+  const mobilePromoHeadline =
+    settings.promoBannerText.split('·')[0]?.trim() || 'UP TO 30% OFF SELECTED STYLES';
+  const mobilePromoCode = settings.promoCode?.trim() || 'OVAII15';
+
   return (
-    <div className="sticky top-0 z-40" onMouseLeave={() => setOpenMenu(null)}>
+    <>
+      <div className="sticky top-0 z-40" onMouseLeave={() => setOpenMenu(null)}>
       {/* Tier 0: Slim White Top Utility Strip (Admin Controlled) */}
       {topUtilityBar.enabled && (
         <div className="bg-white border-b border-neutral-200 text-[11px] text-neutral-700 hidden md:block">
@@ -944,7 +975,7 @@ export function Header({
                       : 'border-transparent text-white hover:bg-white/10'
                 }`}
               >
-                <User className="w-5 h-5 stroke-[1.9]" />
+                <FestiveUserIcon className="w-[22px] h-[22px]" />
               </button>
 
               {userMenuOpen && (
@@ -1412,14 +1443,14 @@ export function Header({
         )}
       </nav>
 
-      {/* Tier 3: Live Admin-Controlled Promo Announcement Bar */}
+      {/* Tier 3 Desktop: Live Admin-Controlled Slim Promo Bar */}
       {settings.storefrontAnnouncementEnabled && (
-        <div className="bg-black text-white min-h-[46px] py-1.5 px-3 sm:px-6 lg:px-8">
-          <div className="w-full h-full flex items-center justify-between gap-3 sm:gap-4">
+        <div className="hidden md:block bg-black text-white min-h-[46px] py-1.5 px-6 lg:px-8">
+          <div className="w-full h-full flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => onNavigate('women')}
-              className="hidden sm:inline-flex items-center justify-center border border-white px-4 py-1 text-[11px] font-extrabold tracking-[0.08em] uppercase hover:bg-white hover:text-black transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center border border-white px-4 py-1 text-[11px] font-extrabold tracking-[0.08em] uppercase hover:bg-white hover:text-black transition-colors whitespace-nowrap shrink-0"
             >
               Women
             </button>
@@ -1427,14 +1458,14 @@ export function Header({
               <button
                 type="button"
                 onClick={() => onNavigate('sale')}
-                className="text-[10px] sm:text-xs font-extrabold tracking-[0.1em] uppercase hover:underline underline-offset-4 leading-tight"
+                className="text-xs font-extrabold tracking-[0.1em] uppercase hover:underline underline-offset-4 leading-tight"
               >
                 {settings.promoBannerText}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('product')}
-                className="text-[10px] sm:text-[11px] font-bold tracking-[0.08em] uppercase text-white/90 hover:text-white underline underline-offset-4 leading-tight whitespace-nowrap"
+                className="text-[11px] font-bold tracking-[0.08em] uppercase text-white/90 hover:text-white underline underline-offset-4 leading-tight whitespace-nowrap"
               >
                 Skater Tee Drop
               </button>
@@ -1442,11 +1473,38 @@ export function Header({
             <button
               type="button"
               onClick={() => onNavigate('men')}
-              className="hidden sm:inline-flex items-center justify-center border border-white px-5 py-1 text-[11px] font-extrabold tracking-[0.08em] uppercase hover:bg-white hover:text-black transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center border border-white px-5 py-1 text-[11px] font-extrabold tracking-[0.08em] uppercase hover:bg-white hover:text-black transition-colors whitespace-nowrap shrink-0"
             >
               Men
             </button>
           </div>
+        </div>
+      )}
+      </div>
+
+      {/* Tier 3 Mobile: Charcoal Promo Block matching reference mobile layout (scrolls naturally under sticky bar) */}
+      {settings.storefrontAnnouncementEnabled && route === 'home' && (
+        <div className="md:hidden bg-[#2d2d2d] text-white px-4 py-5 text-center">
+          <button
+            type="button"
+            onClick={() => onNavigate('sale')}
+            className="w-full flex flex-col items-center justify-center"
+          >
+            <span className="text-[15px] font-extrabold uppercase tracking-[0.04em] leading-snug">
+              {mobilePromoHeadline}
+            </span>
+            <span className="mt-1.5 inline-flex items-center justify-center gap-2">
+              <span className="text-[15px] font-extrabold uppercase tracking-[0.04em]">
+                WITH CODE:
+              </span>
+              <span className="inline-block border-[1.5px] border-white px-2.5 py-0.5 text-[15px] font-extrabold uppercase tracking-[0.06em] leading-none">
+                {mobilePromoCode}
+              </span>
+            </span>
+            <span className="mt-3 text-[10px] font-medium text-white/90 leading-snug">
+              Valid on selected seasonal styles. Extra {settings.promoDiscountPercent}% off at checkout. Ts&amp;Cs apply.
+            </span>
+          </button>
         </div>
       )}
 
@@ -1611,17 +1669,31 @@ export function Header({
                   <User className="w-3.5 h-3.5" />
                   My Account
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onNavigate('admin');
-                  }}
-                  className="h-10 bg-neutral-950 text-white text-xs font-bold flex items-center justify-center gap-1.5"
-                >
-                  <LayoutDashboard className="w-3.5 h-3.5" />
-                  Admin
-                </button>
+                {adminSignedIn ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onNavigate('admin');
+                    }}
+                    className="h-10 bg-neutral-950 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                  >
+                    <LayoutDashboard className="w-3.5 h-3.5" />
+                    Admin
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onNavigate('saved');
+                    }}
+                    className="h-10 bg-white border border-neutral-300 text-xs font-bold text-neutral-900 flex items-center justify-center gap-1.5"
+                  >
+                    <Heart className="w-3.5 h-3.5" />
+                    Saved ({savedCount})
+                  </button>
+                )}
               </div>
             </div>
           </aside>
@@ -1677,6 +1749,6 @@ export function Header({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }

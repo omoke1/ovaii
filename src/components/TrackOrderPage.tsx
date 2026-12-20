@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, Search } from 'lucide-react';
+import { api, type SafeTrackedOrder } from '../utils/api';
 import { formatMoney, getOrderStatusBadgeClass, normalizeOrderStatus } from '../utils/layout';
 import type { CourierPartner, OrderRecord, RoutePath, StoreSettings } from '../types';
 import { OrderTrackingPanel } from './OrderTrackingPanel';
+import { OvaiiSpinner } from './OvaiiSpinner';
 import { SmartImage } from './SmartImage';
 
 interface TrackOrderPageProps {
@@ -10,6 +12,34 @@ interface TrackOrderPageProps {
   couriers?: CourierPartner[];
   settings: StoreSettings;
   onNavigate: (route: RoutePath) => void;
+}
+
+function toDisplayOrder(tracked: SafeTrackedOrder): OrderRecord {
+  return {
+    orderNumber: tracked.orderNumber,
+    customerName: tracked.customerFirstName,
+    email: '',
+    address: '',
+    city: tracked.city,
+    postalCode: '',
+    deliveryMethod: tracked.deliveryMethod,
+    paymentLabel: '',
+    paymentStatus: tracked.paymentStatus,
+    subtotal: tracked.subtotal,
+    discount: tracked.discount,
+    shipping: tracked.shipping,
+    total: tracked.total,
+    items: tracked.items,
+    placedAt: tracked.placedAt,
+    status: tracked.status,
+    trackingNumber: tracked.trackingNumber,
+    courierId: tracked.courierId,
+    courier: tracked.courier,
+    courierTrackingUrl: tracked.courierTrackingUrl,
+    estimatedDelivery: tracked.estimatedDelivery,
+    dispatchNote: tracked.dispatchNote,
+    trackingEvents: tracked.trackingEvents,
+  };
 }
 
 export function TrackOrderPage({
@@ -21,43 +51,46 @@ export function TrackOrderPage({
   const [orderNum, setOrderNum] = useState('');
   const [email, setEmail] = useState('');
   const [searched, setSearched] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [foundOrder, setFoundOrder] = useState<OrderRecord | null>(null);
+
+  const performLookup = async (num: string, mail?: string) => {
+    const cleanNum = num.trim().replace(/^#/, '');
+    if (!cleanNum) return;
+
+    setLoading(true);
+    try {
+      const res = await api.trackOrder(cleanNum, mail);
+      setFoundOrder(toDisplayOrder(res.order));
+      setSearched(true);
+    } catch {
+      const localMatch = orders.find(
+        (o) =>
+          (o.orderNumber.toLowerCase() === cleanNum.toLowerCase() ||
+            (o.trackingNumber && o.trackingNumber.toLowerCase() === cleanNum.toLowerCase())) &&
+          (!mail?.trim() || o.email.toLowerCase() === mail.trim().toLowerCase())
+      );
+      setFoundOrder(localMatch ?? null);
+      setSearched(true);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     try {
       const param = new URLSearchParams(window.location.search).get('order');
       if (!param) return;
-      const cleanParam = param.trim().replace(/^#/, '').toLowerCase();
-      const match = orders.find(
-        (o) =>
-          o.orderNumber.toLowerCase() === cleanParam ||
-          (o.trackingNumber && o.trackingNumber.toLowerCase() === cleanParam)
-      );
-      if (match) {
-        setOrderNum(match.orderNumber);
-        setEmail(match.email);
-        setFoundOrder(match);
-        setSearched(true);
-      }
+      const cleanParam = param.trim().replace(/^#/, '');
+      setOrderNum(cleanParam);
+      void performLookup(cleanParam);
     } catch {}
-  }, [orders]);
-
-  const lookup = (num: string, mail: string) => {
-    const cleanNum = num.trim().replace(/^#/, '').toLowerCase();
-    const cleanMail = mail.trim().toLowerCase();
-    const match = orders.find(
-      (o) =>
-        (o.orderNumber.toLowerCase() === cleanNum ||
-          (o.trackingNumber && o.trackingNumber.toLowerCase() === cleanNum)) &&
-        o.email.toLowerCase() === cleanMail
-    );
-    setFoundOrder(match ?? null);
-    setSearched(true);
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    lookup(orderNum, email);
+    void performLookup(orderNum, email);
   };
 
   return (
@@ -95,14 +128,13 @@ export function TrackOrderPage({
                 type="text"
                 value={orderNum}
                 onChange={(e) => setOrderNum(e.target.value)}
-                placeholder="e.g. OV1024 or DHL-88412093"
+                placeholder="e.g. OV-482910"
                 className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
               />
             </label>
             <label className="block sm:col-span-5">
-              <span className="text-xs font-bold uppercase text-neutral-700">Email address</span>
+              <span className="text-xs font-bold uppercase text-neutral-700">Email address (optional)</span>
               <input
-                required
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -112,32 +144,22 @@ export function TrackOrderPage({
             </label>
             <button
               type="submit"
-              className="sm:col-span-2 h-11 bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-extrabold uppercase tracking-[0.05em] inline-flex items-center justify-center gap-1.5"
+              disabled={loading}
+              className="sm:col-span-2 h-11 bg-neutral-950 hover:bg-neutral-800 disabled:opacity-80 text-white text-xs font-extrabold uppercase tracking-[0.05em] inline-flex items-center justify-center gap-1.5"
             >
-              <Search className="w-3.5 h-3.5" />
-              Track
+              {loading ? (
+                <OvaiiSpinner size="xs" tone="light" />
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5" />
+                  Track
+                </>
+              )}
             </button>
           </form>
-
-          {orders[0] && (
-            <p className="text-[11px] text-neutral-500">
-              Try sample order:{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderNum(orders[0].orderNumber);
-                  setEmail(orders[0].email);
-                  lookup(orders[0].orderNumber, orders[0].email);
-                }}
-                className="font-semibold text-neutral-800 underline underline-offset-2 hover:text-neutral-950"
-              >
-                #{orders[0].orderNumber} ({orders[0].email})
-              </button>
-            </p>
-          )}
         </div>
 
-        {searched && !foundOrder && (
+        {searched && !foundOrder && !loading && (
           <div className="bg-white border border-neutral-200 p-8 text-center space-y-2">
             <p className="text-sm font-bold text-neutral-950">No matching order found</p>
             <p className="text-xs text-neutral-600">

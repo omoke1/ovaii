@@ -38,6 +38,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { api, type ExtendedAnalyticsData } from '../utils/api';
 import {
   buildDefaultVariantMatrix,
   getVariantSummary,
@@ -64,7 +65,6 @@ import type {
   AbandonedCartRecord,
   ActivityEntry,
   AdminSession,
-  AnalyticsData,
   BlogPost,
   Category,
   CategoryRecord,
@@ -121,7 +121,7 @@ interface AdminDashboardProps {
   dispatches?: NotificationDispatch[];
   collections: CollectionItem[];
   categories: CategoryRecord[];
-  analytics: AnalyticsData;
+  analytics: ExtendedAnalyticsData;
   discounts: DiscountCode[];
   campaigns: MarketingCampaign[];
   broadcasts: EmailBroadcast[];
@@ -130,6 +130,8 @@ interface AdminDashboardProps {
   team: TeamMember[];
   users: CustomerUser[];
   settings: StoreSettings;
+  dbEngine?: 'supabase' | 'local-store';
+  resendConfigured?: boolean;
   adminSession?: AdminSession | null;
   onAdminSignOut?: () => void;
   onAddProduct: (product: Product) => void;
@@ -151,13 +153,15 @@ interface AdminDashboardProps {
   onDeleteCampaign: (id: string) => void;
   onSendBroadcast: (broadcast: EmailBroadcast) => void;
   onRemindAbandonedCart: (id: string) => void;
-  onAddTeamMember: (member: TeamMember) => void;
+  onAddTeamMember: (member: TeamMember & { password?: string }) => void;
   onUpdateTeamMember: (id: string, patch: Partial<TeamMember>) => void;
   onRemoveTeamMember: (id: string) => void;
   onAddUser: (user: CustomerUser) => void;
   onUpdateUser: (id: string, patch: Partial<CustomerUser>) => void;
   onRemoveUser: (id: string) => void;
   onUpdateSettings: (patch: Partial<StoreSettings>) => void;
+  onMigrateCatalog?: () => Promise<void> | void;
+  onDispatchesUpdated?: (dispatches: NotificationDispatch[]) => void;
   onNavigate: (route: RoutePath) => void;
   featuredBrands?: FeaturedBrandItem[];
   onAddBrand?: (brand: FeaturedBrandItem) => void;
@@ -232,42 +236,7 @@ const SIDEBAR_GROUPS: Array<{
 ];
 
 type MarketingTab = 'discounts' | 'campaigns' | 'email' | 'abandoned' | 'ads';
-type AnalyticsRange = 'today' | '7d' | '30d' | '90d' | 'custom';
 type SalesChartPeriod = 'daily' | 'weekly' | 'monthly';
-
-const SALES_SERIES: Record<SalesChartPeriod, Array<{ label: string; value: number }>> = {
-  daily: [
-    { label: 'Mon', value: 185 },
-    { label: 'Tue', value: 240 },
-    { label: 'Wed', value: 210 },
-    { label: 'Thu', value: 320 },
-    { label: 'Fri', value: 495 },
-    { label: 'Sat', value: 610 },
-    { label: 'Sun', value: 380 },
-  ],
-  weekly: [
-    { label: 'Wk 1', value: 1120 },
-    { label: 'Wk 2', value: 1480 },
-    { label: 'Wk 3', value: 1310 },
-    { label: 'Wk 4', value: 1890 },
-  ],
-  monthly: [
-    { label: 'Jul', value: 3200 },
-    { label: 'Aug', value: 3900 },
-    { label: 'Sep', value: 4450 },
-    { label: 'Oct', value: 5120 },
-    { label: 'Nov', value: 6280 },
-    { label: 'Dec', value: 7150 },
-  ],
-};
-
-const RANGE_MULTIPLIER: Record<AnalyticsRange, number> = {
-  today: 0.14,
-  '7d': 0.38,
-  '30d': 1,
-  '90d': 2.75,
-  custom: 1.4,
-};
 
 export function AdminDashboard({
   products,
@@ -285,6 +254,8 @@ export function AdminDashboard({
   team,
   users,
   settings,
+  dbEngine = 'local-store',
+  resendConfigured = false,
   adminSession,
   onAdminSignOut,
   onAddProduct,
@@ -313,6 +284,8 @@ export function AdminDashboard({
   onUpdateUser,
   onRemoveUser,
   onUpdateSettings,
+  onMigrateCatalog,
+  onDispatchesUpdated,
   onNavigate,
   featuredBrands = INITIAL_FEATURED_BRANDS,
   onAddBrand = () => {},
@@ -470,10 +443,7 @@ export function AdminDashboard({
   const [utmCampaign, setUtmCampaign] = useState('winter-edit');
   const [copiedUtm, setCopiedUtm] = useState(false);
 
-  // Analytics state
-  const [analyticsRange, setAnalyticsRange] = useState<AnalyticsRange>('30d');
-  const [customFrom, setCustomFrom] = useState('2026-12-01');
-  const [customTo, setCustomTo] = useState('2026-12-19');
+  // Real-time sales & analytics calculations follow live store orders & telemetry
 
   // Metrics
   const liveOrders = useMemo(
@@ -830,10 +800,50 @@ export function AdminDashboard({
   const generatedUtmUrl = `${utmBase}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}`;
   const widthClass = containerWidthClass(settings.pageWidths?.admin ?? 'full', 'max-w-[1360px]');
 
-  // Sales chart data
-  const salesBars = SALES_SERIES[salesPeriod];
+  // Live sales chart derived directly from real orders
+  const salesBars = useMemo(() => {
+    const parseDate = (raw: string): Date => {
+      const parsed = new Date(raw);
+      return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+    };
+
+    if (salesPeriod === 'daily') {
+      const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      const map: Record<string, number> = Object.fromEntries(days.map((d) => [d, 0]));
+      liveOrders.forEach((o) => {
+        const dt = parseDate(o.placedAt);
+        const dayIdx = (dt.getDay() + 6) % 7;
+        map[days[dayIdx]] += o.total;
+      });
+      return days.map((label) => ({ label, value: Number(map[label].toFixed(2)) }));
+    }
+
+    if (salesPeriod === 'weekly') {
+      const buckets = ['Wk 1', 'Wk 2', 'Wk 3', 'Wk 4'];
+      const map: Record<string, number> = Object.fromEntries(buckets.map((b) => [b, 0]));
+      liveOrders.forEach((o) => {
+        const dt = parseDate(o.placedAt);
+        const wkIdx = Math.min(3, Math.floor((dt.getDate() - 1) / 7));
+        map[buckets[wkIdx]] += o.total;
+      });
+      return buckets.map((label) => ({ label, value: Number(map[label].toFixed(2)) }));
+    }
+
+    const months = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const map: Record<string, number> = Object.fromEntries(months.map((m) => [m, 0]));
+    liveOrders.forEach((o) => {
+      const dt = parseDate(o.placedAt);
+      const short = dt.toLocaleString('en-US', { month: 'short' });
+      if (short in map) {
+        map[short] += o.total;
+      } else {
+        map.Dec += o.total;
+      }
+    });
+    return months.map((label) => ({ label, value: Number(map[label].toFixed(2)) }));
+  }, [salesPeriod, liveOrders]);
+
   const maxSalesBar = Math.max(1, ...salesBars.map((b) => b.value));
-  const mult = RANGE_MULTIPLIER[analyticsRange];
 
   const renderSidebar = (collapsed: boolean) => (
     <div className="flex flex-col h-full">
@@ -1060,9 +1070,11 @@ export function AdminDashboard({
                   <div className="bg-white border border-neutral-200 p-4 sm:p-5">
                     <p className="text-xs font-semibold text-neutral-500">Total revenue</p>
                     <p className="mt-1.5 text-2xl sm:text-3xl font-extrabold text-neutral-950 tabular-nums">
-                      {formatCompactMoney(totalRevenueUsd + 1220, settings.currency)}
+                      {formatCompactMoney(totalRevenueUsd, settings.currency)}
                     </p>
-                    <p className="mt-1 text-[11px] font-semibold text-[#018849]">+12% this month</p>
+                    <p className="mt-1 text-[11px] font-semibold text-[#018849]">
+                      {liveOrders.length} active {liveOrders.length === 1 ? 'order' : 'orders'}
+                    </p>
                   </div>
                   <div className="bg-white border border-neutral-200 p-4 sm:p-5">
                     <p className="text-xs font-semibold text-neutral-500">Total orders</p>
@@ -1120,13 +1132,18 @@ export function AdminDashboard({
                           <div className="w-full max-w-[44px] bg-neutral-100 flex items-end h-28">
                             <div
                               className="w-full bg-neutral-950 transition-all duration-300"
-                              style={{ height: `${Math.max(8, (bar.value / maxSalesBar) * 100)}%` }}
+                              style={{ height: `${bar.value > 0 ? Math.max(8, (bar.value / maxSalesBar) * 100) : 2}%` }}
                             />
                           </div>
                           <span className="text-[11px] font-semibold text-neutral-600">{bar.label}</span>
                         </div>
                       ))}
                     </div>
+                    {liveOrders.length === 0 && (
+                      <p className="text-[11px] text-neutral-500">
+                        No live orders placed yet — revenue bars update automatically from real customer checkouts.
+                      </p>
+                    )}
                   </section>
 
                   <section className="lg:col-span-4 bg-white border border-neutral-200 p-5 sm:p-6 flex flex-col justify-between gap-4">
@@ -2886,10 +2903,10 @@ export function AdminDashboard({
                           sentAt: 'Just now',
                           recipients:
                             emAudience === 'VIP Customers'
-                              ? 320
+                              ? users.filter((u) => u.tier === 'VIP').length
                               : emAudience === 'Abandoned Carts'
                                 ? abandonedCarts.length
-                                : 1840,
+                                : users.length,
                           openRate: '—',
                         });
                         setEmSubject('');
@@ -3088,109 +3105,105 @@ export function AdminDashboard({
 
             {/* ================= 7. ANALYTICS ================= */}
             {section === 'analytics' && (() => {
-              const visitorsCount = Math.max(1, Math.round(analytics.visitors * mult));
-              const pageViewsCount = Math.max(visitorsCount, Math.round(analytics.pageViews * mult));
-              const productClicksCount = Math.round(analytics.productClicks * mult);
-              const addToBagCount = Math.round(analytics.addToBagClicks * mult);
-              const checkoutStartsCount = Math.round(analytics.checkoutStarts * mult);
-              const searchCount = Math.round(analytics.searchCount * mult);
+              const visitorsCount = analytics.visitors;
+              const pageViewsCount = analytics.pageViews;
+              const productClicksCount = analytics.productClicks;
+              const addToBagCount = analytics.addToBagClicks;
+              const checkoutStartsCount = analytics.checkoutStarts;
+              const searchCount = analytics.searchCount;
               const totalClicks = productClicksCount + addToBagCount + checkoutStartsCount + searchCount;
-              const purchasedCount = Math.max(orders.length, Math.round(orders.length * 14 * mult));
-              const convRate = ((purchasedCount / visitorsCount) * 100).toFixed(1);
-              const ctrRate = ((productClicksCount / pageViewsCount) * 100).toFixed(1);
+              const purchasedCount = liveOrders.length;
+              const visitorDivisor = Math.max(1, visitorsCount);
+              const pageViewDivisor = Math.max(1, pageViewsCount);
+              const convRate = visitorsCount > 0 ? ((purchasedCount / visitorsCount) * 100).toFixed(1) : '0.0';
+              const ctrRate = pageViewsCount > 0 ? ((productClicksCount / pageViewsCount) * 100).toFixed(1) : '0.0';
 
               const funnelSteps = [
-                { label: 'Store visitors', value: visitorsCount, pct: 100, color: 'bg-neutral-950' },
+                {
+                  label: 'Store visitors',
+                  value: visitorsCount,
+                  pct: visitorsCount > 0 ? 100 : 0,
+                  color: 'bg-neutral-950',
+                },
                 {
                   label: 'Product clicks / views',
                   value: productClicksCount,
-                  pct: Math.min(100, Math.round((productClicksCount / visitorsCount) * 100)),
+                  pct: visitorsCount > 0 ? Math.min(100, Math.round((productClicksCount / visitorDivisor) * 100)) : 0,
                   color: 'bg-neutral-700',
                 },
                 {
                   label: 'Add to bag clicks',
                   value: addToBagCount,
-                  pct: Math.min(100, Math.round((addToBagCount / visitorsCount) * 100)),
+                  pct: visitorsCount > 0 ? Math.min(100, Math.round((addToBagCount / visitorDivisor) * 100)) : 0,
                   color: 'bg-[#018849]',
                 },
                 {
                   label: 'Checkout started',
                   value: checkoutStartsCount,
-                  pct: Math.min(100, Math.round((checkoutStartsCount / visitorsCount) * 100)),
+                  pct: visitorsCount > 0 ? Math.min(100, Math.round((checkoutStartsCount / visitorDivisor) * 100)) : 0,
                   color: 'bg-amber-600',
                 },
                 {
                   label: 'Purchased',
                   value: purchasedCount,
-                  pct: Math.min(100, Math.max(2, Math.round((purchasedCount / visitorsCount) * 100))),
+                  pct: visitorsCount > 0 && purchasedCount > 0
+                    ? Math.min(100, Math.max(1, Math.round((purchasedCount / visitorDivisor) * 100)))
+                    : 0,
                   color: 'bg-sky-700',
                 },
               ];
 
-              const trafficSources = [
-                { source: 'Instagram', visitors: Math.round(visitorsCount * 0.34), clicks: Math.round(totalClicks * 0.37), conv: '3.9%' },
-                { source: 'Google Search', visitors: Math.round(visitorsCount * 0.25), clicks: Math.round(totalClicks * 0.24), conv: '4.2%' },
-                { source: 'TikTok', visitors: Math.round(visitorsCount * 0.21), clicks: Math.round(totalClicks * 0.22), conv: '2.8%' },
-                { source: 'Direct / Returning', visitors: Math.round(visitorsCount * 0.13), clicks: Math.round(totalClicks * 0.11), conv: '5.1%' },
-                { source: 'Email Newsletters', visitors: Math.round(visitorsCount * 0.07), clicks: Math.round(totalClicks * 0.06), conv: '6.0%' },
-              ];
+              const sourceEntries = Object.entries(analytics.sources ?? {});
+              const trafficSources = sourceEntries
+                .map(([source, data]) => ({
+                  source,
+                  visitors: data.visitors,
+                  clicks: data.clicks,
+                  ctr: data.visitors > 0 ? `${((data.clicks / data.visitors) * 100).toFixed(0)}%` : '0%',
+                }))
+                .sort((a, b) => b.visitors - a.visitors);
 
               const topClickedProducts = products
                 .map((p) => ({
                   product: p,
-                  clicks: Math.round((analytics.productClickMap[p.id] ?? 48) * mult),
+                  clicks: analytics.productClickMap[p.id] ?? 0,
                 }))
                 .sort((a, b) => b.clicks - a.clicks)
                 .slice(0, 6);
               const maxProdClick = Math.max(1, ...topClickedProducts.map((x) => x.clicks));
 
+              const devCounts = analytics.devices ?? { mobile: 0, desktop: 0, tablet: 0 };
+              const devTotal = devCounts.mobile + devCounts.desktop + devCounts.tablet;
+              const deviceRows = [
+                {
+                  label: 'Mobile',
+                  count: devCounts.mobile,
+                  pct: devTotal > 0 ? Math.round((devCounts.mobile / devTotal) * 100) : 0,
+                  icon: Smartphone,
+                },
+                {
+                  label: 'Desktop',
+                  count: devCounts.desktop,
+                  pct: devTotal > 0 ? Math.round((devCounts.desktop / devTotal) * 100) : 0,
+                  icon: Monitor,
+                },
+                {
+                  label: 'Tablet',
+                  count: devCounts.tablet,
+                  pct: devTotal > 0 ? Math.round((devCounts.tablet / devTotal) * 100) : 0,
+                  icon: Tablet,
+                },
+              ];
+
               return (
                 <div className="space-y-6">
-                  {/* Date Range Filter */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {(
-                        [
-                          { id: 'today', label: 'Today' },
-                          { id: '7d', label: '7 days' },
-                          { id: '30d', label: '30 days' },
-                          { id: '90d', label: '90 days' },
-                          { id: 'custom', label: 'Custom' },
-                        ] as const
-                      ).map((r) => (
-                        <button
-                          key={r.id}
-                          type="button"
-                          onClick={() => setAnalyticsRange(r.id)}
-                          className={`h-8 px-3 text-xs font-bold border ${
-                            analyticsRange === r.id
-                              ? 'bg-neutral-950 text-white border-neutral-950'
-                              : 'bg-white text-neutral-700 border-neutral-300'
-                          }`}
-                        >
-                          {r.label}
-                        </button>
-                      ))}
-                      {analyticsRange === 'custom' && (
-                        <div className="flex items-center gap-2 text-xs">
-                          <input
-                            type="date"
-                            value={customFrom}
-                            onChange={(e) => setCustomFrom(e.target.value)}
-                            className="h-8 px-2 border border-neutral-300 bg-white"
-                          />
-                          <span>to</span>
-                          <input
-                            type="date"
-                            value={customTo}
-                            onChange={(e) => setCustomTo(e.target.value)}
-                            className="h-8 px-2 border border-neutral-300 bg-white"
-                          />
-                        </div>
-                      )}
-                    </div>
+                  {/* Live Telemetry Banner */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-neutral-200 px-4 py-3">
+                    <p className="text-xs font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                      Real-Time Storefront Telemetry ({dbEngine === 'supabase' ? 'Supabase' : 'Server Store'})
+                    </p>
                     <p className="text-[11px] font-semibold text-neutral-500">
-                      Live storefront interactions synced automatically
+                      Tracked live from real customer visits, searches, bag additions, and orders
                     </p>
                   </div>
 
@@ -3204,7 +3217,7 @@ export function AdminDashboard({
                       <p className="mt-1.5 text-2xl font-extrabold tabular-nums">
                         {visitorsCount.toLocaleString()}
                       </p>
-                      <p className="text-[10px] font-semibold text-[#018849] mt-0.5">+18% vs prior</p>
+                      <p className="text-[10px] font-semibold text-[#018849] mt-0.5">Unique sessions</p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4">
                       <div className="flex items-center justify-between text-neutral-500">
@@ -3215,7 +3228,7 @@ export function AdminDashboard({
                         {pageViewsCount.toLocaleString()}
                       </p>
                       <p className="text-[10px] text-neutral-500 mt-0.5">
-                        {(pageViewsCount / visitorsCount).toFixed(1)} views / visit
+                        {(pageViewsCount / visitorDivisor).toFixed(1)} views / visit
                       </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4">
@@ -3226,7 +3239,9 @@ export function AdminDashboard({
                       <p className="mt-1.5 text-2xl font-extrabold tabular-nums">
                         {totalClicks.toLocaleString()}
                       </p>
-                      <p className="text-[10px] text-neutral-500 mt-0.5">{ctrRate}% product CTR</p>
+                      <p className="text-[10px] text-neutral-500 mt-0.5">
+                        {pageViewDivisor > 0 ? ctrRate : '0.0'}% product CTR
+                      </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4">
                       <div className="flex items-center justify-between text-neutral-500">
@@ -3237,7 +3252,7 @@ export function AdminDashboard({
                         {addToBagCount.toLocaleString()}
                       </p>
                       <p className="text-[10px] text-neutral-500 mt-0.5">
-                        {((addToBagCount / visitorsCount) * 100).toFixed(1)}% of visitors
+                        {visitorsCount > 0 ? ((addToBagCount / visitorDivisor) * 100).toFixed(1) : '0.0'}% of visitors
                       </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4">
@@ -3246,7 +3261,9 @@ export function AdminDashboard({
                         <TrendingUp className="w-3.5 h-3.5" />
                       </div>
                       <p className="mt-1.5 text-2xl font-extrabold tabular-nums">{convRate}%</p>
-                      <p className="text-[10px] text-neutral-500 mt-0.5">Bounce: 38.4%</p>
+                      <p className="text-[10px] text-neutral-500 mt-0.5">
+                        {purchasedCount} completed {purchasedCount === 1 ? 'order' : 'orders'}
+                      </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4">
                       <div className="flex items-center justify-between text-neutral-500">
@@ -3256,7 +3273,7 @@ export function AdminDashboard({
                       <p className="mt-1.5 text-2xl font-extrabold tabular-nums">
                         {searchCount.toLocaleString()}
                       </p>
-                      <p className="text-[10px] text-neutral-500 mt-0.5">Avg. session 3m 42s</p>
+                      <p className="text-[10px] text-neutral-500 mt-0.5">Storefront queries</p>
                     </div>
                   </div>
 
@@ -3265,13 +3282,13 @@ export function AdminDashboard({
                     <div className="bg-white border border-neutral-200 p-4 sm:p-5">
                       <p className="text-xs font-semibold text-neutral-500">Total revenue</p>
                       <p className="mt-1 text-2xl font-extrabold tabular-nums">
-                        {formatCompactMoney((totalRevenueUsd + 1220) * mult, settings.currency)}
+                        {formatCompactMoney(totalRevenueUsd, settings.currency)}
                       </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4 sm:p-5">
                       <p className="text-xs font-semibold text-neutral-500">Net sales</p>
                       <p className="mt-1 text-2xl font-extrabold tabular-nums">
-                        {formatCompactMoney((totalRevenueUsd + 1220 - refundedUsd) * mult, settings.currency)}
+                        {formatCompactMoney(Math.max(0, totalRevenueUsd - refundedUsd), settings.currency)}
                       </p>
                     </div>
                     <div className="bg-white border border-neutral-200 p-4 sm:p-5">
@@ -3306,7 +3323,7 @@ export function AdminDashboard({
                             <div className="h-2.5 bg-neutral-100 w-full">
                               <div
                                 className={`h-full transition-all ${step.color}`}
-                                style={{ width: `${Math.max(4, step.pct)}%` }}
+                                style={{ width: `${step.pct > 0 ? Math.max(4, step.pct) : 0}%` }}
                               />
                             </div>
                           </div>
@@ -3318,34 +3335,40 @@ export function AdminDashboard({
                       <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
                         Traffic sources
                       </h2>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-xs text-left">
-                          <thead className="text-[10px] uppercase tracking-[0.05em] text-neutral-500 border-b border-neutral-200">
-                            <tr>
-                              <th className="pb-2">Source</th>
-                              <th className="pb-2 text-right">Visitors</th>
-                              <th className="pb-2 text-right">Clicks</th>
-                              <th className="pb-2 text-right">Conv.</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-neutral-100">
-                            {trafficSources.map((ts) => (
-                              <tr key={ts.source}>
-                                <td className="py-2.5 font-bold text-neutral-950">{ts.source}</td>
-                                <td className="py-2.5 text-right tabular-nums text-neutral-700">
-                                  {ts.visitors.toLocaleString()}
-                                </td>
-                                <td className="py-2.5 text-right tabular-nums text-neutral-700">
-                                  {ts.clicks.toLocaleString()}
-                                </td>
-                                <td className="py-2.5 text-right tabular-nums font-bold text-[#018849]">
-                                  {ts.conv}
-                                </td>
+                      {trafficSources.length === 0 ? (
+                        <p className="text-xs text-neutral-500">
+                          No referrer sessions recorded yet. Live visits will populate referrer channels automatically.
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left">
+                            <thead className="text-[10px] uppercase tracking-[0.05em] text-neutral-500 border-b border-neutral-200">
+                              <tr>
+                                <th className="pb-2">Source</th>
+                                <th className="pb-2 text-right">Visitors</th>
+                                <th className="pb-2 text-right">Product Clicks</th>
+                                <th className="pb-2 text-right">Click Rate</th>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                            </thead>
+                            <tbody className="divide-y divide-neutral-100">
+                              {trafficSources.map((ts) => (
+                                <tr key={ts.source}>
+                                  <td className="py-2.5 font-bold text-neutral-950">{ts.source}</td>
+                                  <td className="py-2.5 text-right tabular-nums text-neutral-700">
+                                    {ts.visitors.toLocaleString()}
+                                  </td>
+                                  <td className="py-2.5 text-right tabular-nums text-neutral-700">
+                                    {ts.clicks.toLocaleString()}
+                                  </td>
+                                  <td className="py-2.5 text-right tabular-nums font-bold text-[#018849]">
+                                    {ts.ctr}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -3371,13 +3394,13 @@ export function AdminDashboard({
                                   {product.title}
                                 </span>
                                 <span className="font-extrabold tabular-nums text-neutral-700 shrink-0">
-                                  {clicks.toLocaleString()} clicks
+                                  {clicks.toLocaleString()} {clicks === 1 ? 'click' : 'clicks'}
                                 </span>
                               </div>
                               <div className="h-1.5 bg-neutral-100 w-full">
                                 <div
                                   className="h-full bg-neutral-950"
-                                  style={{ width: `${Math.max(8, (clicks / maxProdClick) * 100)}%` }}
+                                  style={{ width: `${clicks > 0 ? Math.max(6, (clicks / maxProdClick) * 100) : 0}%` }}
                                 />
                               </div>
                             </div>
@@ -3391,18 +3414,16 @@ export function AdminDashboard({
                         Devices &amp; campaigns
                       </h2>
                       <div className="space-y-3 text-xs">
-                        {[
-                          { label: 'Mobile', pct: 64, icon: Smartphone },
-                          { label: 'Desktop', pct: 29, icon: Monitor },
-                          { label: 'Tablet', pct: 7, icon: Tablet },
-                        ].map(({ label, pct, icon: Icon }) => (
+                        {deviceRows.map(({ label, count, pct, icon: Icon }) => (
                           <div key={label} className="space-y-1">
                             <div className="flex items-center justify-between font-semibold">
                               <span className="inline-flex items-center gap-1.5">
                                 <Icon className="w-3.5 h-3.5 text-neutral-600" />
                                 {label}
                               </span>
-                              <span className="tabular-nums font-bold">{pct}%</span>
+                              <span className="tabular-nums font-bold">
+                                {count} ({pct}%)
+                              </span>
                             </div>
                             <div className="h-2 bg-neutral-100">
                               <div className="h-full bg-neutral-950" style={{ width: `${pct}%` }} />
@@ -3415,25 +3436,31 @@ export function AdminDashboard({
                         <p className="text-[11px] font-extrabold uppercase tracking-[0.05em] text-neutral-500">
                           Campaign revenue
                         </p>
-                        {campaigns.map((c) => {
-                          const maxRev = Math.max(1, ...campaigns.map((x) => x.revenue));
-                          return (
-                            <div key={c.id} className="space-y-1 text-xs">
-                              <div className="flex justify-between font-semibold">
-                                <span className="truncate">{c.channel} — {c.name}</span>
-                                <span className="tabular-nums shrink-0 ml-2">
-                                  {formatMoney(c.revenue * mult, settings.currency)}
-                                </span>
+                        {campaigns.length === 0 ? (
+                          <p className="text-xs text-neutral-500">
+                            No marketing campaigns launched yet.
+                          </p>
+                        ) : (
+                          campaigns.map((c) => {
+                            const maxRev = Math.max(1, ...campaigns.map((x) => x.revenue));
+                            return (
+                              <div key={c.id} className="space-y-1 text-xs">
+                                <div className="flex justify-between font-semibold">
+                                  <span className="truncate">{c.channel} — {c.name}</span>
+                                  <span className="tabular-nums shrink-0 ml-2">
+                                    {formatMoney(c.revenue, settings.currency)}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 bg-neutral-100 w-full">
+                                  <div
+                                    className="h-full bg-[#018849]"
+                                    style={{ width: `${c.revenue > 0 ? Math.max(5, (c.revenue / maxRev) * 100) : 0}%` }}
+                                  />
+                                </div>
                               </div>
-                              <div className="h-1.5 bg-neutral-100 w-full">
-                                <div
-                                  className="h-full bg-[#018849]"
-                                  style={{ width: `${Math.max(5, (c.revenue / maxRev) * 100)}%` }}
-                                />
-                              </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3483,8 +3510,10 @@ export function AdminDashboard({
                 returns={returns}
                 collections={collections}
                 products={products}
+                resendConfigured={resendConfigured}
                 onUpdateTemplate={onUpdateEmailTemplate}
                 onResetTemplate={onResetEmailTemplate}
+                onDispatchesUpdated={onDispatchesUpdated}
                 onSendTestEmail={onSendTestEmail}
                 flashSaved={flashSaved}
               />
@@ -3517,7 +3546,10 @@ export function AdminDashboard({
             {section === 'settings' && (
               <AdminSettingsPage
                 settings={settings}
+                dbEngine={dbEngine}
+                resendConfigured={resendConfigured}
                 onUpdateSettings={onUpdateSettings}
+                onMigrateCatalog={onMigrateCatalog}
                 flashSaved={flashSaved}
               />
             )}

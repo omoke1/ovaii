@@ -57,13 +57,14 @@ export function AdminTeamPage({
 }: {
   team: TeamMember[];
   activityLog: ActivityEntry[];
-  onAddTeamMember: (m: TeamMember) => void;
+  onAddTeamMember: (m: TeamMember & { password?: string }) => void;
   onUpdateTeamMember: (id: string, patch: Partial<TeamMember>) => void;
   onRequestRemoveMember: (member: TeamMember) => void;
   flashSaved: (msg: string) => void;
 }) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState<TeamRole>('Manager');
   const [showLog, setShowLog] = useState(false);
 
@@ -79,9 +80,11 @@ export function AdminTeamPage({
       joinedAt: new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' }),
       lastActive: 'Invited just now',
       permissionsNote: ROLE_ACCESS_MAP[role].summary,
+      ...(password.trim().length >= 8 ? { password: password.trim() } : {}),
     });
     setName('');
     setEmail('');
+    setPassword('');
     flashSaved(`Invited ${name.trim()} as ${role}`);
   };
 
@@ -90,7 +93,7 @@ export function AdminTeamPage({
       {/* Header toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-neutral-600">
-          Only the <span className="font-bold text-neutral-950">Owner</span> can change ownership, billing, and critical security settings.
+          Only <span className="font-bold text-neutral-950">Admin</span> accounts can change team permissions, billing, and critical security settings.
         </p>
         <button
           type="button"
@@ -109,7 +112,7 @@ export function AdminTeamPage({
         <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
           Invite team member
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <input
             required
             type="text"
@@ -124,6 +127,14 @@ export function AdminTeamPage({
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="Email address"
+            className="h-10 px-3 border border-neutral-300 text-sm"
+          />
+          <input
+            type="password"
+            minLength={8}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Staff password (min 8 chars)"
             className="h-10 px-3 border border-neutral-300 text-sm"
           />
           <select
@@ -166,7 +177,8 @@ export function AdminTeamPage({
                 .join('')
                 .slice(0, 2)
                 .toUpperCase();
-              const isOwner = m.role === 'Owner';
+              const isLastAdmin =
+                m.role === 'Admin' && team.filter((t) => t.role === 'Admin').length <= 1;
               return (
                 <tr key={m.id} className="hover:bg-neutral-50">
                   <td className="px-4 py-3.5 whitespace-nowrap">
@@ -184,7 +196,7 @@ export function AdminTeamPage({
                   </td>
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <select
-                      disabled={isOwner}
+                      disabled={isLastAdmin}
                       value={m.role}
                       onChange={(e) => {
                         const nextRole = e.target.value as TeamRole;
@@ -218,7 +230,7 @@ export function AdminTeamPage({
                     {m.lastActive ?? m.joinedAt}
                   </td>
                   <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-3">
-                    {!isOwner && (
+                    {!isLastAdmin && (
                       <>
                         <button
                           type="button"
@@ -241,7 +253,7 @@ export function AdminTeamPage({
                         </button>
                       </>
                     )}
-                    {isOwner && (
+                    {isLastAdmin && (
                       <span className="text-[11px] font-semibold text-neutral-400">Protected</span>
                     )}
                   </td>
@@ -279,19 +291,23 @@ export function AdminTeamPage({
           <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
             Team activity log
           </h2>
-          <ul className="divide-y divide-neutral-200 max-h-72 overflow-y-auto">
-            {activityLog.map((entry) => (
-              <li key={entry.id} className="py-2.5 flex items-start justify-between gap-4 text-xs">
-                <div>
-                  <span className="font-bold text-neutral-950">{entry.actor}</span>{' '}
-                  <span className="text-neutral-700">{entry.action}</span>
-                </div>
-                <span className="text-[11px] text-neutral-400 whitespace-nowrap shrink-0">
-                  {entry.timestamp}
-                </span>
-              </li>
-            ))}
-          </ul>
+          {activityLog.length === 0 ? (
+            <p className="text-xs text-neutral-500">No admin activity recorded yet.</p>
+          ) : (
+            <ul className="divide-y divide-neutral-200 max-h-72 overflow-y-auto">
+              {activityLog.map((entry) => (
+                <li key={entry.id} className="py-2.5 flex items-start justify-between gap-4 text-xs">
+                  <div>
+                    <span className="font-bold text-neutral-950">{entry.actor}</span>{' '}
+                    <span className="text-neutral-700">{entry.action}</span>
+                  </div>
+                  <span className="text-[11px] text-neutral-400 whitespace-nowrap shrink-0">
+                    {entry.timestamp}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       )}
     </div>
@@ -300,14 +316,21 @@ export function AdminTeamPage({
 
 export function AdminSettingsPage({
   settings,
+  dbEngine = 'local-store',
+  resendConfigured = false,
   onUpdateSettings,
+  onMigrateCatalog,
   flashSaved,
 }: {
   settings: StoreSettings;
+  dbEngine?: 'supabase' | 'local-store';
+  resendConfigured?: boolean;
   onUpdateSettings: (patch: Partial<StoreSettings>) => void;
+  onMigrateCatalog?: () => Promise<void> | void;
   flashSaved: (msg: string) => void;
 }) {
   const [sub, setSub] = useState<SettingsSubsection>('general');
+  const [migratingCatalog, setMigratingCatalog] = useState(false);
 
   const setPageWidth = (key: PageWidthKey, mode: PageWidthMode) => {
     onUpdateSettings({
@@ -994,39 +1017,98 @@ export function AdminSettingsPage({
       )}
 
       {sub === 'integrations' && (
-        <section className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4 max-w-2xl">
-          <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">Integrations</h2>
-          <label className="block">
-            <span className="text-xs font-bold text-neutral-700">Meta Pixel ID</span>
-            <input
-              type="text"
-              value={settings.metaPixelId}
-              onChange={(e) => onUpdateSettings({ metaPixelId: e.target.value })}
-              placeholder="e.g. 123456789012345"
-              className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
-            />
-          </label>
-          <label className="block">
-            <span className="text-xs font-bold text-neutral-700">Google Analytics (GA4) ID</span>
-            <input
-              type="text"
-              value={settings.googleAnalyticsId}
-              onChange={(e) => onUpdateSettings({ googleAnalyticsId: e.target.value })}
-              placeholder="e.g. G-XXXXXXXXXX"
-              className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
-            />
-          </label>
-          <label className="block">
-            <span className="text-xs font-bold text-neutral-700">Google Ads Conversion ID</span>
-            <input
-              type="text"
-              value={settings.googleAdsId}
-              onChange={(e) => onUpdateSettings({ googleAdsId: e.target.value })}
-              placeholder="e.g. AW-123456789"
-              className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
-            />
-          </label>
-        </section>
+        <div className="space-y-5 max-w-2xl">
+          <section className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4">
+            <div>
+              <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
+                Database &amp; Transactional Email
+              </h2>
+              <p className="text-xs text-neutral-500 mt-1">
+                Runtime backend services configured on the Express server. Credentials are stored safely in environment Secrets.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 border border-neutral-200 bg-neutral-50 space-y-1">
+                <p className="text-[11px] font-bold uppercase text-neutral-500">Database Engine</p>
+                <p className="font-extrabold text-neutral-950">
+                  {dbEngine === 'supabase' ? 'Supabase PostgreSQL' : 'Local Server Store (JSON)'}
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  {dbEngine === 'supabase'
+                    ? 'Connected to Supabase via service-role API.'
+                    : 'Set SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY in Secrets to test on Supabase.'}
+                </p>
+              </div>
+              <div className="p-3.5 border border-neutral-200 bg-neutral-50 space-y-1">
+                <p className="text-[11px] font-bold uppercase text-neutral-500">Email Delivery</p>
+                <p className="font-extrabold text-neutral-950">
+                  {resendConfigured ? 'Resend API Connected' : 'Resend Key Needed'}
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  {resendConfigured
+                    ? 'Automated order, status, and studio emails deliver via Resend.'
+                    : 'Add RESEND_API_KEY & RESEND_FROM_EMAIL in Secrets to send emails.'}
+                </p>
+              </div>
+            </div>
+            {onMigrateCatalog && (
+              <div className="pt-2 border-t border-neutral-200 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-neutral-600">
+                  Sync clean catalog, categories, collections, couriers, and email templates to the active database.
+                </p>
+                <button
+                  type="button"
+                  disabled={migratingCatalog}
+                  onClick={async () => {
+                    setMigratingCatalog(true);
+                    try {
+                      await onMigrateCatalog();
+                    } finally {
+                      setMigratingCatalog(false);
+                    }
+                  }}
+                  className="h-9 px-4 bg-neutral-950 hover:bg-neutral-800 disabled:opacity-60 text-white text-xs font-extrabold uppercase tracking-[0.05em]"
+                >
+                  {migratingCatalog ? 'Syncing...' : 'Sync Catalog & CMS to Database'}
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4">
+            <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">Tracking Pixels</h2>
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">Meta Pixel ID</span>
+              <input
+                type="text"
+                value={settings.metaPixelId}
+                onChange={(e) => onUpdateSettings({ metaPixelId: e.target.value })}
+                placeholder="e.g. 123456789012345"
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">Google Analytics (GA4) ID</span>
+              <input
+                type="text"
+                value={settings.googleAnalyticsId}
+                onChange={(e) => onUpdateSettings({ googleAnalyticsId: e.target.value })}
+                placeholder="e.g. G-XXXXXXXXXX"
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">Google Ads Conversion ID</span>
+              <input
+                type="text"
+                value={settings.googleAdsId}
+                onChange={(e) => onUpdateSettings({ googleAdsId: e.target.value })}
+                placeholder="e.g. AW-123456789"
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm font-mono"
+              />
+            </label>
+          </section>
+        </div>
       )}
 
       {sub === 'security' && (
@@ -1039,7 +1121,7 @@ export function AdminSettingsPage({
               onChange={(e) => onUpdateSettings({ twoFactorEnabled: e.target.checked })}
               className="w-4 h-4 accent-neutral-950"
             />
-            Enforce two-factor authentication for Owner &amp; Admin accounts
+            Enforce two-factor authentication for Admin accounts
           </label>
           <label className="block max-w-xs">
             <span className="text-xs font-bold text-neutral-700">Session timeout (hours)</span>

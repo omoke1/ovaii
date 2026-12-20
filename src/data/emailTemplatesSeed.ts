@@ -7,8 +7,8 @@ export const EMAIL_MERGE_TOKENS: Array<{
   sample: string;
 }> = [
   { token: '{{store_name}}', label: 'Store Name', sample: 'OVAII' },
-  { token: '{{customer_name}}', label: 'Customer Name', sample: 'Clara Bennett' },
-  { token: '{{customer_first_name}}', label: 'First Name', sample: 'Clara' },
+  { token: '{{customer_name}}', label: 'Customer Name', sample: 'Valued Customer' },
+  { token: '{{customer_first_name}}', label: 'First Name', sample: 'Customer' },
   { token: '{{order_number}}', label: 'Order #', sample: 'OV-482910' },
   { token: '{{order_total}}', label: 'Order Total', sample: '$129.95' },
   { token: '{{courier}}', label: 'Courier Name', sample: 'DHL Express' },

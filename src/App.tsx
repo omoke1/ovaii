@@ -10,6 +10,7 @@ import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
 import { BrandsPage, CollectionsPage, InfoPolicyPage } from './components/InfoAndLandingPages';
+import { OvaiiSpinner } from './components/OvaiiSpinner';
 import { ProductCard } from './components/ProductCard';
 import { ProductDetailPage } from './components/ProductDetailPage';
 import { SavedPage } from './components/SavedPage';
@@ -18,19 +19,8 @@ import {
   DEFAULT_ANALYTICS_DATA,
   DEFAULT_CUSTOMER_PROFILE,
   DEFAULT_STORE_SETTINGS,
-  INITIAL_ABANDONED_CARTS,
-  INITIAL_ACTIVITY_LOG,
-  INITIAL_CAMPAIGNS,
   INITIAL_CATEGORIES,
   INITIAL_COLLECTIONS,
-  INITIAL_CUSTOMER_ADDRESSES,
-  INITIAL_CUSTOMER_NOTIFICATIONS,
-  INITIAL_DISCOUNTS,
-  INITIAL_EMAIL_BROADCASTS,
-  INITIAL_ORDERS,
-  INITIAL_RETURN_REQUESTS,
-  INITIAL_TEAM,
-  INITIAL_USERS,
 } from './data/adminSeeds';
 import {
   buildCarrierTrackingUrl,
@@ -44,19 +34,21 @@ import {
 } from './data/cmsSeeds';
 import { INITIAL_EMAIL_TEMPLATES } from './data/emailTemplatesSeed';
 import { FEATURED_PDP_ID, PRODUCTS } from './data/catalog';
-import { getVariantStock, makeVariantKey } from './utils/inventory';
-import { normalizeOrderStatus, normalizeTeamRole } from './utils/layout';
 import {
-  createOrderDispatches,
-  createReturnDispatches,
-  createTestEmailDispatch,
-} from './utils/notifications';
+  api,
+  setAdminToken,
+  setCustomerToken,
+  type CustomerAccountPayload,
+  type EmailDeliveryResult,
+  type ExtendedAnalyticsData,
+} from './utils/api';
+import { getVariantStock, makeVariantKey } from './utils/inventory';
+import { normalizeOrderStatus } from './utils/layout';
 import { applyRouteSeo } from './utils/seo';
 import type {
   AbandonedCartRecord,
   ActivityEntry,
   AdminSession,
-  AnalyticsData,
   BlogPost,
   CartItem,
   Category,
@@ -91,39 +83,11 @@ import type {
   TopUtilityBarConfig,
 } from './types';
 
-const KEYS = {
-  products: 'ovaii_products_v1',
+// Guest cart, wishlist, and browsing history remain client-side preferences only.
+const GUEST_KEYS = {
   bag: 'ovaii_bag_v1',
   saved: 'ovaii_saved_v1',
   recent: 'ovaii_recent_v1',
-  orders: 'ovaii_orders_v2',
-  reviews: 'ovaii_reviews_v1',
-  team: 'ovaii_team_v2',
-  users: 'ovaii_users_v2',
-  settings: 'ovaii_settings_v3',
-  profile: 'ovaii_profile_v1',
-  collections: 'ovaii_collections_v2',
-  categories: 'ovaii_categories_v1',
-  analytics: 'ovaii_analytics_v1',
-  discounts: 'ovaii_discounts_v2',
-  campaigns: 'ovaii_campaigns_v2',
-  broadcasts: 'ovaii_broadcasts_v1',
-  abandoned: 'ovaii_abandoned_v1',
-  activity: 'ovaii_activity_v1',
-  addresses: 'ovaii_addresses_v1',
-  returns: 'ovaii_returns_v1',
-  notifications: 'ovaii_notifications_v1',
-  dispatches: 'ovaii_dispatches_v1',
-  brands: 'ovaii_brands_v1',
-  blog: 'ovaii_blog_v1',
-  blogCategories: 'ovaii_blog_categories_v1',
-  topBar: 'ovaii_topbar_v1',
-  footer: 'ovaii_footer_v1',
-  pages: 'ovaii_pages_v1',
-  couriers: 'ovaii_couriers_v1',
-  emailTemplates: 'ovaii_email_templates_v1',
-  signedIn: 'ovaii_signed_in_v2',
-  adminSession: 'ovaii_admin_session_v1',
 } as const;
 
 function parseLocation(): {
@@ -172,13 +136,35 @@ function parseLocation(): {
   return { route: 'home' };
 }
 
-function loadJson<T>(key: string, fallback: T): T {
+function loadGuestJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
   }
+}
+
+function detectClientDevice(): 'mobile' | 'desktop' | 'tablet' {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent.toLowerCase();
+  if (/ipad|tablet/.test(ua)) return 'tablet';
+  if (/mobi|android|iphone/.test(ua)) return 'mobile';
+  return 'desktop';
+}
+
+function detectTrafficSource(): string {
+  if (typeof window === 'undefined') return 'Direct';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const utm = params.get('utm_source')?.trim();
+    if (utm) return utm;
+    if (document.referrer) {
+      const host = new URL(document.referrer).hostname.replace(/^www\./, '');
+      if (host && host !== window.location.hostname) return host;
+    }
+  } catch {}
+  return 'Direct';
 }
 
 export default function App() {
@@ -201,227 +187,149 @@ export default function App() {
   const [miniBagOpen, setMiniBagOpen] = useState(false);
   const [miniBagAddedBanner, setMiniBagAddedBanner] = useState(false);
   const [promoApplied, setPromoApplied] = useState(false);
+  const [appliedPromo, setAppliedPromo] = useState<{
+    code: string;
+    type: 'percent' | 'fixed';
+    value: number;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Live persisted platform state
-  const [products, setProducts] = useState<Product[]>(() => loadJson<Product[]>(KEYS.products, PRODUCTS));
-  const [bag, setBag] = useState<CartItem[]>(() => loadJson<CartItem[]>(KEYS.bag, []));
-  const [savedIds, setSavedIds] = useState<string[]>(() => loadJson<string[]>(KEYS.saved, []));
+  // Infrastructure status
+  const [dbEngine, setDbEngine] = useState<'supabase' | 'local-store'>('local-store');
+  const [resendConfigured, setResendConfigured] = useState<boolean>(false);
+
+  // Guest browser preferences
+  const [bag, setBag] = useState<CartItem[]>(() => loadGuestJson<CartItem[]>(GUEST_KEYS.bag, []));
+  const [savedIds, setSavedIds] = useState<string[]>(() =>
+    loadGuestJson<string[]>(GUEST_KEYS.saved, [])
+  );
   const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() =>
-    loadJson<string[]>(KEYS.recent, [])
-  );
-  const [orders, setOrders] = useState<OrderRecord[]>(() => {
-    const raw = loadJson<OrderRecord[]>(KEYS.orders, INITIAL_ORDERS);
-    return raw.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) }));
-  });
-  const [customReviews, setCustomReviews] = useState<Record<string, ReviewItem[]>>(() =>
-    loadJson<Record<string, ReviewItem[]>>(KEYS.reviews, {})
-  );
-  const [collections, setCollections] = useState<CollectionItem[]>(() =>
-    loadJson<CollectionItem[]>(KEYS.collections, INITIAL_COLLECTIONS)
-  );
-  const [categories, setCategories] = useState<CategoryRecord[]>(() =>
-    loadJson<CategoryRecord[]>(KEYS.categories, INITIAL_CATEGORIES)
-  );
-  const [analytics, setAnalytics] = useState<AnalyticsData>(() => {
-    const saved = loadJson<Partial<AnalyticsData>>(KEYS.analytics, {});
-    return {
-      ...DEFAULT_ANALYTICS_DATA,
-      ...saved,
-      productClickMap: {
-        ...DEFAULT_ANALYTICS_DATA.productClickMap,
-        ...(saved.productClickMap ?? {}),
-      },
-    };
-  });
-  const [discounts, setDiscounts] = useState<DiscountCode[]>(() =>
-    loadJson<DiscountCode[]>(KEYS.discounts, INITIAL_DISCOUNTS)
-  );
-  const [campaigns, setCampaigns] = useState<MarketingCampaign[]>(() =>
-    loadJson<MarketingCampaign[]>(KEYS.campaigns, INITIAL_CAMPAIGNS)
-  );
-  const [broadcasts, setBroadcasts] = useState<EmailBroadcast[]>(() =>
-    loadJson<EmailBroadcast[]>(KEYS.broadcasts, INITIAL_EMAIL_BROADCASTS)
-  );
-  const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartRecord[]>(() =>
-    loadJson<AbandonedCartRecord[]>(KEYS.abandoned, INITIAL_ABANDONED_CARTS)
-  );
-  const [activityLog, setActivityLog] = useState<ActivityEntry[]>(() =>
-    loadJson<ActivityEntry[]>(KEYS.activity, INITIAL_ACTIVITY_LOG)
-  );
-  const [team, setTeam] = useState<TeamMember[]>(() => {
-    const raw = loadJson<TeamMember[]>(KEYS.team, INITIAL_TEAM);
-    return raw.map((m) => ({ ...m, role: normalizeTeamRole(m.role) }));
-  });
-  const [users, setUsers] = useState<CustomerUser[]>(() =>
-    loadJson<CustomerUser[]>(KEYS.users, INITIAL_USERS)
-  );
-  const [settings, setSettings] = useState<StoreSettings>(() => {
-    const saved = loadJson<Partial<StoreSettings>>(KEYS.settings, {});
-    return {
-      ...DEFAULT_STORE_SETTINGS,
-      ...saved,
-      pageWidths: {
-        ...DEFAULT_STORE_SETTINGS.pageWidths,
-        ...(saved.pageWidths ?? {}),
-      },
-    };
-  });
-  const [profile, setProfile] = useState<CustomerProfile>(() =>
-    loadJson<CustomerProfile>(KEYS.profile, DEFAULT_CUSTOMER_PROFILE)
-  );
-  const [addresses, setAddresses] = useState<CustomerAddress[]>(() =>
-    loadJson<CustomerAddress[]>(KEYS.addresses, INITIAL_CUSTOMER_ADDRESSES)
-  );
-  const [returns, setReturns] = useState<ReturnRequest[]>(() =>
-    loadJson<ReturnRequest[]>(KEYS.returns, INITIAL_RETURN_REQUESTS)
-  );
-  const [notifications, setNotifications] = useState<CustomerNotification[]>(() =>
-    loadJson<CustomerNotification[]>(KEYS.notifications, INITIAL_CUSTOMER_NOTIFICATIONS)
-  );
-  const [dispatches, setDispatches] = useState<NotificationDispatch[]>(() =>
-    loadJson<NotificationDispatch[]>(KEYS.dispatches, [])
-  );
-  const [featuredBrands, setFeaturedBrands] = useState<FeaturedBrandItem[]>(() =>
-    loadJson<FeaturedBrandItem[]>(KEYS.brands, INITIAL_FEATURED_BRANDS)
-  );
-  const [blogPosts, setBlogPosts] = useState<BlogPost[]>(() =>
-    loadJson<BlogPost[]>(KEYS.blog, INITIAL_BLOG_POSTS)
-  );
-  const [blogCategories, setBlogCategories] = useState<string[]>(() =>
-    loadJson<string[]>(KEYS.blogCategories, DEFAULT_BLOG_CATEGORIES)
-  );
-  const [topUtilityBar, setTopUtilityBar] = useState<TopUtilityBarConfig>(() => ({
-    ...DEFAULT_TOP_UTILITY_BAR,
-    ...loadJson<Partial<TopUtilityBarConfig>>(KEYS.topBar, {}),
-  }));
-  const [footerConfig, setFooterConfig] = useState<FooterConfig>(() => ({
-    ...DEFAULT_FOOTER_CONFIG,
-    ...loadJson<Partial<FooterConfig>>(KEYS.footer, {}),
-  }));
-  const [storePages, setStorePages] = useState<StorePageRecord[]>(() =>
-    loadJson<StorePageRecord[]>(KEYS.pages, INITIAL_STORE_PAGES)
-  );
-  const [couriers, setCouriers] = useState<CourierPartner[]>(() =>
-    loadJson<CourierPartner[]>(KEYS.couriers, INITIAL_COURIERS)
-  );
-  const [emailTemplates, setEmailTemplates] = useState<EmailTemplateRecord[]>(() => {
-    const saved = loadJson<EmailTemplateRecord[]>(KEYS.emailTemplates, INITIAL_EMAIL_TEMPLATES);
-    if (!Array.isArray(saved) || saved.length === 0) return INITIAL_EMAIL_TEMPLATES;
-    return INITIAL_EMAIL_TEMPLATES.map(
-      (seed) => saved.find((s) => s.id === seed.id) ?? seed
-    );
-  });
-  const [isSignedIn, setIsSignedIn] = useState<boolean>(() =>
-    loadJson<boolean>(KEYS.signedIn, false)
-  );
-  const [adminSession, setAdminSession] = useState<AdminSession | null>(() =>
-    loadJson<AdminSession | null>(KEYS.adminSession, null)
+    loadGuestJson<string[]>(GUEST_KEYS.recent, [])
   );
 
+  // Server-backed storefront state
+  const [products, setProducts] = useState<Product[]>(PRODUCTS);
+  const [customReviews, setCustomReviews] = useState<Record<string, ReviewItem[]>>({});
+  const [collections, setCollections] = useState<CollectionItem[]>(INITIAL_COLLECTIONS);
+  const [categories, setCategories] = useState<CategoryRecord[]>(INITIAL_CATEGORIES);
+  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+  const [featuredBrands, setFeaturedBrands] = useState<FeaturedBrandItem[]>(INITIAL_FEATURED_BRANDS);
+  const [blogPosts, setBlogPosts] = useState<BlogPost[]>(INITIAL_BLOG_POSTS);
+  const [blogCategories, setBlogCategories] = useState<string[]>(DEFAULT_BLOG_CATEGORIES);
+  const [topUtilityBar, setTopUtilityBar] = useState<TopUtilityBarConfig>(DEFAULT_TOP_UTILITY_BAR);
+  const [footerConfig, setFooterConfig] = useState<FooterConfig>(DEFAULT_FOOTER_CONFIG);
+  const [storePages, setStorePages] = useState<StorePageRecord[]>(INITIAL_STORE_PAGES);
+  const [couriers, setCouriers] = useState<CourierPartner[]>(INITIAL_COURIERS);
+
+  // Server-backed customer & admin state (hydrated after real authentication)
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [returns, setReturns] = useState<ReturnRequest[]>([]);
+  const [dispatches, setDispatches] = useState<NotificationDispatch[]>([]);
+  const [analytics, setAnalytics] = useState<ExtendedAnalyticsData>(DEFAULT_ANALYTICS_DATA);
+  const [discounts, setDiscounts] = useState<DiscountCode[]>([]);
+  const [campaigns, setCampaigns] = useState<MarketingCampaign[]>([]);
+  const [broadcasts, setBroadcasts] = useState<EmailBroadcast[]>([]);
+  const [abandonedCarts, setAbandonedCarts] = useState<AbandonedCartRecord[]>([]);
+  const [activityLog, setActivityLog] = useState<ActivityEntry[]>([]);
+  const [team, setTeam] = useState<TeamMember[]>([]);
+  const [users, setUsers] = useState<CustomerUser[]>([]);
+  const [emailTemplates, setEmailTemplates] = useState<EmailTemplateRecord[]>(INITIAL_EMAIL_TEMPLATES);
+
+  const [profile, setProfile] = useState<CustomerProfile>(DEFAULT_CUSTOMER_PROFILE);
+  const [addresses, setAddresses] = useState<CustomerAddress[]>([]);
+  const [notifications, setNotifications] = useState<CustomerNotification[]>([]);
+  const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [adminWorkspaceLoading, setAdminWorkspaceLoading] = useState<boolean>(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 2800);
+  }, []);
+
+  // Persist guest shopping bag, wishlist, and recent items locally
   useEffect(() => {
-    try { localStorage.setItem(KEYS.products, JSON.stringify(products)); } catch {}
-  }, [products]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.bag, JSON.stringify(bag)); } catch {}
+    try {
+      localStorage.setItem(GUEST_KEYS.bag, JSON.stringify(bag));
+    } catch {}
   }, [bag]);
   useEffect(() => {
-    try { localStorage.setItem(KEYS.saved, JSON.stringify(savedIds)); } catch {}
+    try {
+      localStorage.setItem(GUEST_KEYS.saved, JSON.stringify(savedIds));
+    } catch {}
   }, [savedIds]);
   useEffect(() => {
-    try { localStorage.setItem(KEYS.recent, JSON.stringify(recentlyViewedIds)); } catch {}
+    try {
+      localStorage.setItem(GUEST_KEYS.recent, JSON.stringify(recentlyViewedIds));
+    } catch {}
   }, [recentlyViewedIds]);
+
+  // Hydrate public storefront catalog & CMS from backend REST API on mount
   useEffect(() => {
-    try { localStorage.setItem(KEYS.orders, JSON.stringify(orders)); } catch {}
-  }, [orders]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.reviews, JSON.stringify(customReviews)); } catch {}
-  }, [customReviews]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.collections, JSON.stringify(collections)); } catch {}
-  }, [collections]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.categories, JSON.stringify(categories)); } catch {}
-  }, [categories]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.analytics, JSON.stringify(analytics)); } catch {}
-  }, [analytics]);
-  useEffect(() => {
+    let active = true;
+    api
+      .bootstrap()
+      .then((data) => {
+        if (!active) return;
+        setDbEngine(data.dbEngine);
+        setResendConfigured(data.resendConfigured);
+        setProducts(data.products);
+        setCollections(data.collections);
+        setCategories(data.categories);
+        setFeaturedBrands(data.featuredBrands);
+        setBlogPosts(data.blogPosts);
+        setBlogCategories(data.blogCategories);
+        setTopUtilityBar(data.topUtilityBar);
+        setFooterConfig(data.footerConfig);
+        setStorePages(data.storePages);
+        setCouriers(data.couriers);
+        setSettings(data.settings);
+        setCustomReviews(data.customReviews ?? {});
+      })
+      .catch(() => {
+        // Fallback seeds remain in place if backend is restarting
+      });
+
     try {
       const marker = 'ovaii_visitor_session_v1';
       if (!sessionStorage.getItem(marker)) {
         sessionStorage.setItem(marker, '1');
-        setAnalytics((prev) => ({
-          ...prev,
-          visitors: prev.visitors + 1,
-          pageViews: prev.pageViews + 1,
-        }));
+        api
+          .recordAnalyticsEvent({
+            type: 'visitor',
+            device: detectClientDevice(),
+            source: detectTrafficSource(),
+          })
+          .then((res) => {
+            if (active) setAnalytics(res.analytics);
+          })
+          .catch(() => {});
       }
     } catch {}
+
+    return () => {
+      active = false;
+    };
   }, []);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.discounts, JSON.stringify(discounts)); } catch {}
-  }, [discounts]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.campaigns, JSON.stringify(campaigns)); } catch {}
-  }, [campaigns]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.broadcasts, JSON.stringify(broadcasts)); } catch {}
-  }, [broadcasts]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.abandoned, JSON.stringify(abandonedCarts)); } catch {}
-  }, [abandonedCarts]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.activity, JSON.stringify(activityLog)); } catch {}
-  }, [activityLog]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.team, JSON.stringify(team)); } catch {}
-  }, [team]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.users, JSON.stringify(users)); } catch {}
-  }, [users]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.settings, JSON.stringify(settings)); } catch {}
-  }, [settings]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.profile, JSON.stringify(profile)); } catch {}
-  }, [profile]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.addresses, JSON.stringify(addresses)); } catch {}
-  }, [addresses]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.returns, JSON.stringify(returns)); } catch {}
-  }, [returns]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.notifications, JSON.stringify(notifications)); } catch {}
-  }, [notifications]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.dispatches, JSON.stringify(dispatches)); } catch {}
-  }, [dispatches]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.brands, JSON.stringify(featuredBrands)); } catch {}
-  }, [featuredBrands]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.blog, JSON.stringify(blogPosts)); } catch {}
-  }, [blogPosts]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.blogCategories, JSON.stringify(blogCategories)); } catch {}
-  }, [blogCategories]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.topBar, JSON.stringify(topUtilityBar)); } catch {}
-  }, [topUtilityBar]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.footer, JSON.stringify(footerConfig)); } catch {}
-  }, [footerConfig]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.pages, JSON.stringify(storePages)); } catch {}
-  }, [storePages]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.couriers, JSON.stringify(couriers)); } catch {}
-  }, [couriers]);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.emailTemplates, JSON.stringify(emailTemplates)); } catch {}
-  }, [emailTemplates]);
+
+  const trackEvent = useCallback(
+    (payload: {
+      type: 'visitor' | 'page_view' | 'product_click' | 'add_to_bag' | 'checkout_start' | 'search';
+      productId?: string;
+    }) => {
+      api
+        .recordAnalyticsEvent({
+          ...payload,
+          device: detectClientDevice(),
+          source: detectTrafficSource(),
+        })
+        .then((res) => setAnalytics(res.analytics))
+        .catch(() => {});
+    },
+    []
+  );
 
   // Background auto-publisher for scheduled blog posts
   useEffect(() => {
@@ -453,18 +361,6 @@ export default function App() {
     const timer = window.setInterval(promoteDuePosts, 30000);
     return () => window.clearInterval(timer);
   }, []);
-  useEffect(() => {
-    try { localStorage.setItem(KEYS.signedIn, JSON.stringify(isSignedIn)); } catch {}
-  }, [isSignedIn]);
-  useEffect(() => {
-    try {
-      if (adminSession) {
-        localStorage.setItem(KEYS.adminSession, JSON.stringify(adminSession));
-      } else {
-        localStorage.removeItem(KEYS.adminSession);
-      }
-    } catch {}
-  }, [adminSession]);
 
   useEffect(() => {
     const handlePop = () => {
@@ -488,11 +384,22 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePop);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 2400);
+  const hydrateAdminWorkspace = useCallback(async () => {
+    const data = await api.getAdminBootstrap();
+    setDbEngine(data.dbEngine);
+    setResendConfigured(data.resendConfigured);
+    setOrders(data.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
+    setReturns(data.returns);
+    setDispatches(data.dispatches);
+    setAnalytics(data.analytics);
+    setDiscounts(data.discounts);
+    setCampaigns(data.campaigns);
+    setBroadcasts(data.broadcasts);
+    setAbandonedCarts(data.abandonedCarts);
+    setActivityLog(data.activityLog);
+    setTeam(data.team);
+    setUsers(data.customers);
+    setEmailTemplates(data.emailTemplates);
   }, []);
 
   const navigate = useCallback(
@@ -519,11 +426,10 @@ export default function App() {
       if (nextRoute === 'women' || nextRoute === 'men') {
         setActiveDept(nextRoute);
       }
-      setAnalytics((prev) => ({
-        ...prev,
-        pageViews: prev.pageViews + 1,
-        checkoutStarts: nextRoute === 'checkout' ? prev.checkoutStarts + 1 : prev.checkoutStarts,
-      }));
+      trackEvent({ type: 'page_view' });
+      if (nextRoute === 'checkout') {
+        trackEvent({ type: 'checkout_start' });
+      }
       const targetPath =
         nextRoute === 'home'
           ? '/'
@@ -543,7 +449,7 @@ export default function App() {
       } catch {}
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [activePageSlug]
+    [activePageSlug, trackEvent]
   );
 
   const openBlogPost = useCallback((slug: string | null) => {
@@ -603,31 +509,27 @@ export default function App() {
     [navigate]
   );
 
-  const openProduct = useCallback((product: Product, colourId?: string) => {
-    setActiveProductId(product.id);
-    setActiveColourId(colourId ?? product.colourways[0]?.id);
-    setActiveDept(product.department);
-    setRoute('product');
-    setSearchQuery('');
-    setMiniBagOpen(false);
-    setRecentlyViewedIds((prev) =>
-      [product.id, ...prev.filter((id) => id !== product.id)].slice(0, 8)
-    );
-    setAnalytics((prev) => ({
-      ...prev,
-      pageViews: prev.pageViews + 1,
-      productClicks: prev.productClicks + 1,
-      productClickMap: {
-        ...prev.productClickMap,
-        [product.id]: (prev.productClickMap[product.id] ?? 0) + 1,
-      },
-    }));
-    const cwSuffix = colourId ? `#colourWayId-${colourId}` : '';
-    try {
-      window.history.pushState({}, '', `/prd/${product.id}${cwSuffix}`);
-    } catch {}
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const openProduct = useCallback(
+    (product: Product, colourId?: string) => {
+      setActiveProductId(product.id);
+      setActiveColourId(colourId ?? product.colourways[0]?.id);
+      setActiveDept(product.department);
+      setRoute('product');
+      setSearchQuery('');
+      setMiniBagOpen(false);
+      setRecentlyViewedIds((prev) =>
+        [product.id, ...prev.filter((id) => id !== product.id)].slice(0, 8)
+      );
+      trackEvent({ type: 'page_view' });
+      trackEvent({ type: 'product_click', productId: product.id });
+      const cwSuffix = colourId ? `#colourWayId-${colourId}` : '';
+      try {
+        window.history.pushState({}, '', `/prd/${product.id}${cwSuffix}`);
+      } catch {}
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [trackEvent]
+  );
 
   const handleOpenProductById = useCallback(
     (productId: string) => {
@@ -648,33 +550,33 @@ export default function App() {
     [showToast]
   );
 
-  const handleAddToBag = useCallback((product: Product, size: string, colour?: Colourway) => {
-    const resolvedColour = colour ?? product.colourways[0];
-    const key = `${product.id}__${resolvedColour.id}__${size}`;
-    setBag((prev) => {
-      const existing = prev.find((i) => i.key === key);
-      if (existing) {
-        return prev.map((i) => (i.key === key ? { ...i, quantity: i.quantity + 1 } : i));
-      }
-      return [
-        {
-          key,
-          productId: product.id,
-          colourId: resolvedColour.id,
-          colourName: resolvedColour.name,
-          size,
-          quantity: 1,
-        },
-        ...prev,
-      ];
-    });
-    setAnalytics((prev) => ({
-      ...prev,
-      addToBagClicks: prev.addToBagClicks + 1,
-    }));
-    setMiniBagAddedBanner(true);
-    setMiniBagOpen(true);
-  }, []);
+  const handleAddToBag = useCallback(
+    (product: Product, size: string, colour?: Colourway) => {
+      const resolvedColour = colour ?? product.colourways[0];
+      const key = `${product.id}__${resolvedColour.id}__${size}`;
+      setBag((prev) => {
+        const existing = prev.find((i) => i.key === key);
+        if (existing) {
+          return prev.map((i) => (i.key === key ? { ...i, quantity: i.quantity + 1 } : i));
+        }
+        return [
+          {
+            key,
+            productId: product.id,
+            colourId: resolvedColour.id,
+            colourName: resolvedColour.name,
+            size,
+            quantity: 1,
+          },
+          ...prev,
+        ];
+      });
+      trackEvent({ type: 'add_to_bag', productId: product.id });
+      setMiniBagAddedBanner(true);
+      setMiniBagOpen(true);
+    },
+    [trackEvent]
+  );
 
   const handleUpdateQty = useCallback((key: string, delta: number) => {
     setBag((prev) =>
@@ -713,18 +615,32 @@ export default function App() {
   );
 
   const handleApplyPromo = useCallback(
-    (code: string) => {
-      const valid = code.trim().toUpperCase() === settings.promoCode.trim().toUpperCase();
-      setPromoApplied(valid);
-      return valid;
+    async (code: string, subtotal: number): Promise<{ valid: boolean; error?: string }> => {
+      try {
+        const res = await api.validateDiscount(code, subtotal);
+        if (res.valid && res.code && res.type && res.value !== undefined) {
+          setPromoApplied(true);
+          setAppliedPromo({ code: res.code, type: res.type, value: res.value });
+          return { valid: true };
+        }
+        setPromoApplied(false);
+        setAppliedPromo(null);
+        return { valid: false, error: res.error || 'Invalid promo code.' };
+      } catch (err) {
+        setPromoApplied(false);
+        setAppliedPromo(null);
+        return {
+          valid: false,
+          error: err instanceof Error ? err.message : 'Unable to validate promo code.',
+        };
+      }
     },
-    [settings.promoCode]
+    []
   );
 
   const handlePlaceOrder = useCallback(
-    (order: OrderRecord) => {
+    (order: OrderRecord, emailDelivery: EmailDeliveryResult) => {
       setOrders((prev) => [order, ...prev]);
-      // Decrement variant-level inventory and total stock for each purchased item
       setProducts((prev) =>
         prev.map((prod) => {
           const matchingItems = order.items.filter((it) => it.productId === prod.id);
@@ -749,112 +665,77 @@ export default function App() {
           };
         })
       );
-      setDispatches((prev) => [
-        ...createOrderDispatches(order, settings, 'order_confirmed', emailTemplates),
-        ...prev,
-      ].slice(0, 80));
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: `Order #${order.orderNumber} confirmed`,
-          message: `Thank you for your order! Your invoice and tracking link are ready for email and WhatsApp delivery.`,
-          type: 'order',
-          timestamp: 'Just now',
-          read: false,
-        },
-        ...prev,
-      ]);
       setBag([]);
       setPromoApplied(false);
-      setUsers((prev) => {
-        const existing = prev.find((u) => u.email.toLowerCase() === order.email.toLowerCase());
-        if (existing) {
-          return prev.map((u) =>
-            u.id === existing.id
-              ? {
-                  ...u,
-                  ordersCount: u.ordersCount + 1,
-                  totalSpend: Number((u.totalSpend + order.total).toFixed(2)),
-                }
-              : u
-          );
-        }
-        return [
-          {
-            id: `u-${Date.now()}`,
-            name: order.customerName,
-            email: order.email,
-            tier: 'Standard',
-            status: 'Active',
-            ordersCount: 1,
-            totalSpend: order.total,
-            joinedAt: order.placedAt,
-            preferredDept: 'women',
-          },
-          ...prev,
-        ];
-      });
+      setAppliedPromo(null);
+      if (isSignedIn) {
+        api
+          .getCustomerMe()
+          .then((payload) => {
+            setOrders(payload.orders);
+            setNotifications(payload.notifications);
+          })
+          .catch(() => {});
+      }
+      showToast(
+        emailDelivery.sent
+          ? `Order #${order.orderNumber} confirmed — receipt sent via Resend`
+          : `Order #${order.orderNumber} confirmed`
+      );
     },
-    [settings]
+    [isSignedIn, showToast]
   );
 
   const handleAddReview = useCallback(
     (productId: string, review: ReviewItem) => {
-      setCustomReviews((prev) => ({
-        ...prev,
-        [productId]: [review, ...(prev[productId] ?? [])],
-      }));
-      showToast('Review submitted — thank you!');
+      api
+        .addProductReview(productId, review)
+        .then((res) => {
+          setCustomReviews((prev) => ({
+            ...prev,
+            [productId]: res.reviews,
+          }));
+          showToast('Review published — thank you!');
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Unable to save review');
+        });
     },
     [showToast]
   );
 
-  const logActivity = useCallback(
-    (action: string, category: ActivityEntry['category'], actor = 'Clara Bennett') => {
-      const entry: ActivityEntry = {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        actor,
-        action,
-        category,
-        timestamp: new Date().toLocaleString('en-GB', {
-          day: 'numeric',
-          month: 'short',
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      };
-      setActivityLog((prev) => [entry, ...prev].slice(0, 60));
-    },
-    []
-  );
+  // ==================== ADMIN MUTATION HANDLERS (REST APIs) ====================
 
-  // Admin handlers
   const handleAddProduct = useCallback(
     (product: Product) => {
       setProducts((prev) => [product, ...prev]);
-      logActivity(`Published product "${product.title}"`, 'product');
-      showToast(`Published "${product.title}"`);
+      api
+        .createProduct(product)
+        .then(() => showToast(`Published "${product.title}"`))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to save product'));
     },
-    [showToast, logActivity]
+    [showToast]
   );
 
   const handleUpdateProduct = useCallback(
     (productId: string, patch: Partial<Product>) => {
       setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, ...patch } : p)));
-      if (patch.title || patch.status) {
-        logActivity(`Updated product ${patch.title ?? productId}`, 'product');
-      }
+      api
+        .updateProduct(productId, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update product'));
     },
-    [logActivity]
+    [showToast]
   );
 
   const handleDeleteProduct = useCallback(
     (productId: string) => {
       setProducts((prev) => prev.filter((p) => p.id !== productId));
-      logActivity(`Deleted product #${productId.slice(-5)}`, 'product');
-      showToast('Product removed');
+      api
+        .deleteProduct(productId)
+        .then(() => showToast('Product removed'))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to remove product'));
     },
-    [showToast, logActivity]
+    [showToast]
   );
 
   const handleUpdateOrder = useCallback(
@@ -871,38 +752,41 @@ export default function App() {
       const autoTrackingUrl =
         patch.courierTrackingUrl !== undefined
           ? patch.courierTrackingUrl
-          : (patch.trackingNumber !== undefined || patch.courierId !== undefined || patch.courier !== undefined) &&
+          : (patch.trackingNumber !== undefined ||
+                patch.courierId !== undefined ||
+                patch.courier !== undefined) &&
               matchedPartner &&
               nextTrackingNumber
-            ? (buildCarrierTrackingUrl(matchedPartner.trackingUrlTemplate, nextTrackingNumber) ?? undefined)
+            ? (buildCarrierTrackingUrl(matchedPartner.trackingUrlTemplate, nextTrackingNumber) ??
+              undefined)
             : existing?.courierTrackingUrl;
 
       const resolvedPatch: Partial<OrderRecord> = {
         ...patch,
         ...(autoTrackingUrl !== undefined ? { courierTrackingUrl: autoTrackingUrl } : {}),
       };
-      const updated = existing ? { ...existing, ...resolvedPatch } : null;
       setOrders((prev) =>
         prev.map((o) => (o.orderNumber === orderNumber ? { ...o, ...resolvedPatch } : o))
       );
-      if (patch.status && updated) {
-        const nextEvent =
-          patch.status === 'Shipped'
-            ? 'shipped'
-            : patch.status === 'Delivered'
-              ? 'delivered'
-              : 'status_update';
-        setDispatches((prev) => [
-          ...createOrderDispatches(updated, settings, nextEvent, emailTemplates),
-          ...prev,
-        ].slice(0, 80));
-        logActivity(`Order #${orderNumber} updated to ${patch.status}`, 'order');
-        showToast(`Order #${orderNumber} updated to ${patch.status}`);
-      } else if (patch.paymentStatus) {
-        logActivity(`Order #${orderNumber} payment marked ${patch.paymentStatus}`, 'order');
-      }
+
+      api
+        .updateOrder(orderNumber, resolvedPatch)
+        .then((res) => {
+          setOrders((prev) =>
+            prev.map((o) => (o.orderNumber === orderNumber ? res.order : o))
+          );
+          if (res.dispatches) setDispatches(res.dispatches);
+          if (patch.status) {
+            if (res.emailDelivery?.sent) {
+              showToast(`Order #${orderNumber} updated to ${patch.status} · Resend email sent`);
+            } else {
+              showToast(`Order #${orderNumber} updated to ${patch.status}`);
+            }
+          }
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update order'));
     },
-    [orders, couriers, settings, emailTemplates, showToast, logActivity]
+    [orders, couriers, showToast]
   );
 
   const handleUpdateEmailTemplate = useCallback(
@@ -910,93 +794,115 @@ export default function App() {
       setEmailTemplates((prev) =>
         prev.map((tpl) => (tpl.id === id ? { ...tpl, ...patch } : tpl))
       );
+      api
+        .updateEmailTemplate(id, patch)
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to save email template')
+        );
     },
-    []
+    [showToast]
   );
 
   const handleResetEmailTemplate = useCallback(
     (id: EmailTemplateId) => {
-      const seed = INITIAL_EMAIL_TEMPLATES.find((t) => t.id === id);
-      if (!seed) return;
-      setEmailTemplates((prev) => prev.map((tpl) => (tpl.id === id ? seed : tpl)));
-      logActivity(`Reset email template "${seed.name}" to default`, 'cms');
+      api
+        .resetEmailTemplate(id)
+        .then((res) => {
+          setEmailTemplates((prev) =>
+            prev.map((tpl) => (tpl.id === id ? res.template : tpl))
+          );
+          showToast(`Reset "${res.template.name}" to default`);
+        })
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to reset template')
+        );
     },
-    [logActivity]
-  );
-
-  const handleSendTestEmail = useCallback(
-    (payload: {
-      template: EmailTemplateRecord;
-      recipientEmail: string;
-      subject: string;
-      plainBody: string;
-      htmlBody: string;
-      orderNumber?: string;
-    }) => {
-      const entry = createTestEmailDispatch({
-        recipientEmail: payload.recipientEmail,
-        subject: payload.subject,
-        body: payload.plainBody,
-        orderNumber: payload.orderNumber,
-      });
-      setDispatches((prev) => [entry, ...prev].slice(0, 80));
-      logActivity(
-        `Sent test "${payload.template.name}" email to ${payload.recipientEmail}`,
-        'marketing'
-      );
-      showToast(`Test email queued for ${payload.recipientEmail}`);
-    },
-    [logActivity, showToast]
+    [showToast]
   );
 
   const handleAddCourier = useCallback(
     (courier: CourierPartner) => {
       setCouriers((prev) => [courier, ...prev]);
-      logActivity(`Added courier partner "${courier.name}"`, 'order');
+      api
+        .createCourier(courier)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to add courier'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleUpdateCourier = useCallback((id: string, patch: Partial<CourierPartner>) => {
-    setCouriers((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-  }, []);
+  const handleUpdateCourier = useCallback(
+    (id: string, patch: Partial<CourierPartner>) => {
+      setCouriers((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+      api
+        .updateCourier(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update courier'));
+    },
+    [showToast]
+  );
   const handleDeleteCourier = useCallback(
     (id: string) => {
       setCouriers((prev) => prev.filter((c) => c.id !== id));
-      logActivity('Removed courier partner', 'order');
+      api
+        .deleteCourier(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to remove courier'));
     },
-    [logActivity]
+    [showToast]
   );
 
   const handleAddCollection = useCallback(
     (col: CollectionItem) => {
       setCollections((prev) => [col, ...prev]);
-      logActivity(`Created collection "${col.name}"`, 'collection');
+      api
+        .createCollection(col)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to add collection'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleUpdateCollection = useCallback((id: string, patch: Partial<CollectionItem>) => {
-    setCollections((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
-  }, []);
-  const handleToggleCollection = useCallback((id: string) => {
-    setCollections((prev) =>
-      prev.map((c) => (c.id === id ? { ...c, status: c.status === 'Active' ? 'Hidden' : 'Active' } : c))
-    );
-  }, []);
+  const handleUpdateCollection = useCallback(
+    (id: string, patch: Partial<CollectionItem>) => {
+      setCollections((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+      api
+        .updateCollection(id, patch)
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to update collection')
+        );
+    },
+    [showToast]
+  );
+  const handleToggleCollection = useCallback(
+    (id: string) => {
+      const curr = collections.find((c) => c.id === id);
+      if (!curr) return;
+      const nextStatus = curr.status === 'Active' ? 'Hidden' : 'Active';
+      setCollections((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, status: nextStatus } : c))
+      );
+      api
+        .updateCollection(id, { status: nextStatus })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to toggle collection'));
+    },
+    [collections, showToast]
+  );
   const handleDeleteCollection = useCallback(
     (id: string) => {
       setCollections((prev) => prev.filter((c) => c.id !== id));
-      logActivity('Deleted a collection', 'collection');
+      api
+        .deleteCollection(id)
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to delete collection')
+        );
     },
-    [logActivity]
+    [showToast]
   );
 
   const handleAddCategory = useCallback(
     (cat: CategoryRecord) => {
       setCategories((prev) => [...prev, cat]);
-      logActivity(`Created category "${cat.name}"`, 'category');
-      showToast(`Created category "${cat.name}"`);
+      api
+        .createCategory(cat)
+        .then(() => showToast(`Created category "${cat.name}"`))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to add category'));
     },
-    [logActivity, showToast]
+    [showToast]
   );
   const handleUpdateCategory = useCallback(
     (id: string, patch: Partial<CategoryRecord>) => {
@@ -1009,139 +915,246 @@ export default function App() {
         }
         return prev.map((c) => (c.id === id ? { ...c, ...patch } : c));
       });
-      if (patch.name) {
-        logActivity(`Updated category "${patch.name}"`, 'category');
-      }
+      api
+        .updateCategory(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update category'));
     },
-    [logActivity]
+    [showToast]
   );
   const handleDeleteCategory = useCallback(
     (id: string) => {
       setCategories((prev) => prev.filter((c) => c.id !== id));
-      logActivity('Deleted a category', 'category');
-      showToast('Category deleted');
+      api
+        .deleteCategory(id)
+        .then(() => showToast('Category deleted'))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete category'));
     },
-    [logActivity, showToast]
+    [showToast]
   );
 
   const handleAddDiscount = useCallback(
     (dc: DiscountCode) => {
       setDiscounts((prev) => [dc, ...prev]);
-      logActivity(`Created discount code ${dc.code}`, 'marketing');
+      api
+        .createDiscount(dc)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to create discount'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleToggleDiscount = useCallback((id: string) => {
-    setDiscounts((prev) => prev.map((d) => (d.id === id ? { ...d, active: !d.active } : d)));
-  }, []);
-  const handleDeleteDiscount = useCallback((id: string) => {
-    setDiscounts((prev) => prev.filter((d) => d.id !== id));
-  }, []);
-
-  const handleAddCampaign = useCallback(
-    (cmp: MarketingCampaign) => {
-      setCampaigns((prev) => [cmp, ...prev]);
-      logActivity(`Launched campaign "${cmp.name}"`, 'marketing');
-    },
-    [logActivity]
-  );
-  const handleDeleteCampaign = useCallback((id: string) => {
-    setCampaigns((prev) => prev.filter((c) => c.id !== id));
-  }, []);
-
-  const handleSendBroadcast = useCallback(
-    (b: EmailBroadcast) => {
-      setBroadcasts((prev) => [b, ...prev]);
-      logActivity(`Sent email broadcast "${b.subject}"`, 'marketing');
-    },
-    [logActivity]
-  );
-  const handleRemindAbandonedCart = useCallback(
+  const handleToggleDiscount = useCallback(
     (id: string) => {
-      setAbandonedCarts((prev) => prev.map((c) => (c.id === id ? { ...c, reminded: true } : c)));
-      logActivity('Sent abandoned cart reminder', 'marketing');
+      setDiscounts((prev) => prev.map((d) => (d.id === id ? { ...d, active: !d.active } : d)));
+      api
+        .toggleDiscount(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to toggle discount'));
     },
-    [logActivity]
+    [showToast]
   );
-
-  const handleAddTeamMember = useCallback(
-    (member: TeamMember) => {
-      setTeam((prev) => [member, ...prev]);
-      showToast(`Invited ${member.name} to team`);
+  const handleDeleteDiscount = useCallback(
+    (id: string) => {
+      setDiscounts((prev) => prev.filter((d) => d.id !== id));
+      api
+        .deleteDiscount(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete discount'));
     },
     [showToast]
   );
 
-  const handleUpdateTeamMember = useCallback((id: string, patch: Partial<TeamMember>) => {
-    setTeam((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+  const handleAddCampaign = useCallback(
+    (cmp: MarketingCampaign) => {
+      setCampaigns((prev) => [cmp, ...prev]);
+      api
+        .createCampaign(cmp)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to create campaign'));
+    },
+    [showToast]
+  );
+  const handleDeleteCampaign = useCallback(
+    (id: string) => {
+      setCampaigns((prev) => prev.filter((c) => c.id !== id));
+      api
+        .deleteCampaign(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete campaign'));
+    },
+    [showToast]
+  );
+
+  const handleSendBroadcast = useCallback(
+    (b: EmailBroadcast) => {
+      setBroadcasts((prev) => [b, ...prev]);
+      api
+        .createBroadcast(b)
+        .then((res) => {
+          setBroadcasts(res.broadcasts);
+          showToast('Campaign broadcast dispatched');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to send broadcast'));
+    },
+    [showToast]
+  );
+  const handleRemindAbandonedCart = useCallback((id: string) => {
+    setAbandonedCarts((prev) => prev.map((c) => (c.id === id ? { ...c, reminded: true } : c)));
   }, []);
+
+  const handleAddTeamMember = useCallback(
+    (member: TeamMember & { password?: string }) => {
+      api
+        .createTeamMember(member)
+        .then((res) => {
+          setTeam((prev) => [res.member, ...prev]);
+          showToast(`Added ${res.member.name} to team`);
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to invite team member'));
+    },
+    [showToast]
+  );
+
+  const handleUpdateTeamMember = useCallback(
+    (id: string, patch: Partial<TeamMember>) => {
+      setTeam((prev) => prev.map((m) => (m.id === id ? { ...m, ...patch } : m)));
+      api
+        .updateTeamMember(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update team member'));
+    },
+    [showToast]
+  );
 
   const handleRemoveTeamMember = useCallback(
     (id: string) => {
       setTeam((prev) => prev.filter((m) => m.id !== id));
-      showToast('Team member removed');
+      api
+        .deleteTeamMember(id)
+        .then(() => showToast('Team member removed'))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to remove team member'));
     },
     [showToast]
   );
 
   const handleAddUser = useCallback(
     (user: CustomerUser) => {
-      setUsers((prev) => [user, ...prev]);
-      showToast(`Added customer ${user.name}`);
+      api
+        .createCustomer({
+          name: user.name,
+          email: user.email,
+          tier: user.tier,
+          preferredDept: user.preferredDept,
+        })
+        .then((res) => {
+          setUsers((prev) => [res.customer, ...prev]);
+          showToast(`Added customer ${res.customer.name}`);
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to add customer'));
     },
     [showToast]
   );
 
-  const handleUpdateUser = useCallback((id: string, patch: Partial<CustomerUser>) => {
-    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
-  }, []);
+  const handleUpdateUser = useCallback(
+    (id: string, patch: Partial<CustomerUser>) => {
+      setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+      api
+        .updateCustomer(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update customer'));
+    },
+    [showToast]
+  );
 
   const handleRemoveUser = useCallback(
     (id: string) => {
       setUsers((prev) => prev.filter((u) => u.id !== id));
-      showToast('Customer removed');
+      api
+        .deleteCustomer(id)
+        .then(() => showToast('Customer removed'))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to remove customer'));
     },
     [showToast]
   );
 
-  const handleUpdateSettings = useCallback((patch: Partial<StoreSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
-  }, []);
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<StoreSettings>) => {
+      setSettings((prev) => ({
+        ...prev,
+        ...patch,
+        pageWidths: {
+          ...prev.pageWidths,
+          ...(patch.pageWidths ?? {}),
+        },
+      }));
+      if (adminSession) {
+        api
+          .saveSettings(patch)
+          .then((res) => setSettings(res.settings))
+          .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to save settings'));
+      }
+    },
+    [adminSession, showToast]
+  );
+
+  const handleMigrateCatalog = useCallback(async () => {
+    try {
+      const res = await api.migrateCatalog();
+      setDbEngine(res.dbEngine);
+      showToast(
+        `Synced ${res.productsCount} products, ${res.categoriesCount} categories & ${res.collectionsCount} collections to ${res.dbEngine}`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Migration failed');
+    }
+  }, [showToast]);
 
   const handleAddBrand = useCallback(
     (brand: FeaturedBrandItem) => {
       setFeaturedBrands((prev) => [brand, ...prev]);
-      logActivity(`Added featured brand "${brand.name}"`, 'cms');
+      api
+        .createBrand(brand)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to add brand'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleUpdateBrand = useCallback((id: string, patch: Partial<FeaturedBrandItem>) => {
-    setFeaturedBrands((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
-  }, []);
+  const handleUpdateBrand = useCallback(
+    (id: string, patch: Partial<FeaturedBrandItem>) => {
+      setFeaturedBrands((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+      api
+        .updateBrand(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update brand'));
+    },
+    [showToast]
+  );
   const handleDeleteBrand = useCallback(
     (id: string) => {
       setFeaturedBrands((prev) => prev.filter((b) => b.id !== id));
-      logActivity('Removed featured brand', 'cms');
+      api
+        .deleteBrand(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete brand'));
     },
-    [logActivity]
+    [showToast]
   );
 
   const handleAddBlogPost = useCallback(
     (post: BlogPost) => {
       setBlogPosts((prev) => [post, ...prev]);
-      logActivity(`Published blog post "${post.title}"`, 'cms');
+      api
+        .createBlogPost(post)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to publish post'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleUpdateBlogPost = useCallback((id: string, patch: Partial<BlogPost>) => {
-    setBlogPosts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  }, []);
+  const handleUpdateBlogPost = useCallback(
+    (id: string, patch: Partial<BlogPost>) => {
+      setBlogPosts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+      api
+        .updateBlogPost(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update post'));
+    },
+    [showToast]
+  );
   const handleDeleteBlogPost = useCallback(
     (id: string) => {
       setBlogPosts((prev) => prev.filter((p) => p.id !== id));
-      logActivity('Deleted blog post', 'cms');
+      api
+        .deleteBlogPost(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete post'));
     },
-    [logActivity]
+    [showToast]
   );
   const handleAddBlogCategory = useCallback(
     (name: string) => {
@@ -1150,146 +1163,221 @@ export default function App() {
       setBlogCategories((prev) =>
         prev.some((c) => c.toLowerCase() === clean.toLowerCase()) ? prev : [...prev, clean]
       );
-      logActivity(`Created blog category "${clean}"`, 'cms');
+      api
+        .addBlogCategory(clean)
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to add blog category')
+        );
     },
-    [logActivity]
+    [showToast]
   );
   const handleDeleteBlogCategory = useCallback(
     (name: string) => {
       setBlogCategories((prev) => prev.filter((c) => c !== name));
-      logActivity(`Removed blog category "${name}"`, 'cms');
+      api
+        .deleteBlogCategory(name)
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to remove blog category')
+        );
     },
-    [logActivity]
+    [showToast]
   );
 
   const handleUpdateTopUtilityBar = useCallback(
     (next: TopUtilityBarConfig) => {
       setTopUtilityBar(next);
-      logActivity('Updated top utility bar settings', 'cms');
+      api
+        .saveTopUtilityBar(next)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update header bar'));
     },
-    [logActivity]
+    [showToast]
   );
   const handleUpdateFooterConfig = useCallback(
     (next: FooterConfig) => {
       setFooterConfig(next);
-      logActivity('Updated storefront footer layout', 'cms');
+      api
+        .saveFooterConfig(next)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update footer'));
     },
-    [logActivity]
+    [showToast]
   );
   const handleAddStorePage = useCallback(
     (page: StorePageRecord) => {
       setStorePages((prev) => [...prev, page]);
-      logActivity(`Created storefront page "${page.title}"`, 'cms');
+      api
+        .createStorePage(page)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to create page'));
     },
-    [logActivity]
+    [showToast]
   );
-  const handleUpdateStorePage = useCallback((id: string, patch: Partial<StorePageRecord>) => {
-    setStorePages((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-  }, []);
+  const handleUpdateStorePage = useCallback(
+    (id: string, patch: Partial<StorePageRecord>) => {
+      setStorePages((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+      api
+        .updateStorePage(id, patch)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update page'));
+    },
+    [showToast]
+  );
   const handleDeleteStorePage = useCallback(
     (id: string) => {
       setStorePages((prev) => prev.filter((p) => p.id !== id));
-      logActivity('Deleted custom storefront page', 'cms');
+      api
+        .deleteStorePage(id)
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete page'));
     },
-    [logActivity]
+    [showToast]
   );
 
-  const handleUpdateProfile = useCallback((patch: Partial<CustomerProfile>) => {
-    setProfile((prev) => ({ ...prev, ...patch }));
-  }, []);
+  // ==================== CUSTOMER ACCOUNT HANDLERS (REST APIs) ====================
+
+  const handleCustomerSignIn = useCallback(
+    (payload: CustomerAccountPayload) => {
+      setProfile(payload.profile);
+      setAddresses(payload.addresses);
+      setNotifications(payload.notifications);
+      setOrders(payload.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
+      setReturns(payload.returns);
+      if (payload.savedIds?.length) {
+        setSavedIds((prev) => Array.from(new Set([...payload.savedIds, ...prev])));
+      }
+      setIsSignedIn(true);
+      showToast(`Welcome back, ${payload.profile.name.split(' ')[0] || 'there'}`);
+    },
+    [showToast]
+  );
+
+  const handleCustomerSignOut = useCallback(() => {
+    setCustomerToken(null);
+    setIsSignedIn(false);
+    setProfile(DEFAULT_CUSTOMER_PROFILE);
+    setAddresses([]);
+    setReturns([]);
+    setNotifications([]);
+    if (!adminSession) {
+      setOrders([]);
+    }
+    showToast('Signed out');
+  }, [adminSession, showToast]);
+
+  const handleUpdateProfile = useCallback(
+    (patch: Partial<CustomerProfile>) => {
+      setProfile((prev) => ({ ...prev, ...patch }));
+      api
+        .updateCustomerProfile(patch)
+        .then((res) => setProfile(res.profile))
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update profile'));
+    },
+    [showToast]
+  );
+
+  const handleUpdateCustomerPassword = useCallback(
+    async (payload: { currentPassword?: string; newPassword: string }) => {
+      const res = await api.updateCustomerPassword(payload);
+      setProfile((prev) => ({ ...prev, hasPassword: res.hasPassword }));
+      showToast('Backup password updated');
+    },
+    [showToast]
+  );
 
   const handleAddAddress = useCallback(
     (addr: CustomerAddress) => {
       setAddresses((prev) => [addr, ...prev]);
-      showToast('Delivery address saved');
+      api
+        .addCustomerAddress(addr)
+        .then((res) => {
+          setAddresses(res.addresses);
+          showToast('Delivery address saved');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to save address'));
     },
     [showToast]
   );
   const handleUpdateAddress = useCallback(
     (id: string, patch: Partial<CustomerAddress>) => {
       setAddresses((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
-      showToast('Address updated');
+      api
+        .updateCustomerAddress(id, patch)
+        .then((res) => {
+          setAddresses(res.addresses);
+          showToast('Address updated');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update address'));
     },
     [showToast]
   );
   const handleDeleteAddress = useCallback(
     (id: string) => {
-      setAddresses((prev) => {
-        const next = prev.filter((a) => a.id !== id);
-        if (next.length > 0 && !next.some((a) => a.isDefault)) {
-          next[0] = { ...next[0], isDefault: true };
-        }
-        return next;
-      });
-      showToast('Address removed');
+      setAddresses((prev) => prev.filter((a) => a.id !== id));
+      api
+        .deleteCustomerAddress(id)
+        .then((res) => {
+          setAddresses(res.addresses);
+          showToast('Address removed');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to delete address'));
     },
     [showToast]
   );
   const handleSetDefaultAddress = useCallback(
     (id: string) => {
       setAddresses((prev) => prev.map((a) => ({ ...a, isDefault: a.id === id })));
-      showToast('Default delivery address updated');
+      api
+        .setDefaultCustomerAddress(id)
+        .then((res) => {
+          setAddresses(res.addresses);
+          showToast('Default delivery address updated');
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to set default'));
     },
     [showToast]
   );
 
   const handleSubmitReturn = useCallback(
     (req: ReturnRequest) => {
-      setReturns((prev) => [req, ...prev]);
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: `${req.type} request #${req.id} submitted`,
-          message: `We received your ${req.type.toLowerCase()} request for Order #${req.orderNumber}. Our team will review it shortly.`,
-          type: 'return',
-          timestamp: 'Just now',
-          read: false,
-        },
-        ...prev,
-      ]);
-      logActivity(`Submitted ${req.type} request ${req.id} (#${req.orderNumber})`, 'order', req.customerName);
-      showToast(`${req.type} request submitted`);
+      api
+        .submitReturnRequest(req)
+        .then((res) => {
+          setReturns(res.returns);
+          setNotifications(res.notifications);
+          showToast(`${req.type} request submitted`);
+        })
+        .catch((err) =>
+          showToast(err instanceof Error ? err.message : 'Failed to submit return request')
+        );
     },
-    [logActivity, showToast]
+    [showToast]
   );
 
   const handleReviewReturn = useCallback(
     (id: string, status: ReturnStatus, adminNote?: string) => {
-      const existing = returns.find((r) => r.id === id);
-      const updatedReq = existing
-        ? { ...existing, status, adminNote: adminNote ?? existing.adminNote }
-        : null;
       setReturns((prev) =>
         prev.map((r) => (r.id === id ? { ...r, status, adminNote: adminNote ?? r.adminNote } : r))
       );
-      if (updatedReq) {
-        setDispatches((prev) => [
-          ...createReturnDispatches(updatedReq, settings, emailTemplates),
-          ...prev,
-        ].slice(0, 80));
-      }
-      setNotifications((prev) => [
-        {
-          id: `notif-${Date.now()}`,
-          title: `Return update: #${id} ${status}`,
-          message: adminNote ?? `Your request #${id} has been marked as ${status}.`,
-          type: 'return',
-          timestamp: 'Just now',
-          read: false,
-        },
-        ...prev,
-      ]);
-      logActivity(`Marked return request #${id} as ${status}`, 'order');
+      api
+        .reviewReturn(id, status, adminNote)
+        .then((res) => {
+          setReturns((prev) => prev.map((r) => (r.id === id ? res.returnRequest : r)));
+          if (res.dispatches) setDispatches(res.dispatches);
+          showToast(
+            res.emailDelivery?.sent
+              ? `Return #${id} marked ${status} · Resend update sent`
+              : `Return #${id} marked ${status}`
+          );
+        })
+        .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to update return'));
     },
-    [returns, settings, emailTemplates, logActivity]
+    [showToast]
   );
 
   const handleMarkNotificationRead = useCallback((id: string) => {
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    api.markCustomerNotificationRead(id).catch(() => {});
   }, []);
 
   const handleMarkAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    api.markCustomerNotificationRead().catch(() => {});
   }, []);
 
   const handleReorder = useCallback(
@@ -1389,11 +1477,27 @@ export default function App() {
           onSearchChange={setSearchQuery}
           onSearchSubmit={() => {
             if (searchQuery.trim()) {
-              setAnalytics((prev) => ({ ...prev, searchCount: prev.searchCount + 1 }));
+              trackEvent({ type: 'search' });
             }
             if (
               searchQuery.trim() &&
-              ['product', 'admin', 'account', 'track', 'bag', 'checkout', 'saved', 'brands', 'collections', 'blog', 'page', 'faq', 'delivery', 'privacy', 'terms'].includes(route)
+              [
+                'product',
+                'admin',
+                'account',
+                'track',
+                'bag',
+                'checkout',
+                'saved',
+                'brands',
+                'collections',
+                'blog',
+                'page',
+                'faq',
+                'delivery',
+                'privacy',
+                'terms',
+              ].includes(route)
             ) {
               setRoute('home');
             }
@@ -1402,8 +1506,11 @@ export default function App() {
           adminSignedIn={Boolean(adminSession)}
           customerName={profile.name}
           onSetSignedIn={(next) => {
-            setIsSignedIn(next);
-            showToast(next ? `Welcome back, ${profile.name.split(' ')[0]}` : 'Signed out');
+            if (!next) {
+              handleCustomerSignOut();
+            } else {
+              navigate('account');
+            }
           }}
           topUtilityBar={topUtilityBar}
           onCurrencyChange={(currency) => handleUpdateSettings({ currency })}
@@ -1490,6 +1597,7 @@ export default function App() {
             savedIds={savedIds}
             recentlyViewedIds={recentlyViewedIds}
             promoApplied={promoApplied}
+            appliedPromo={appliedPromo}
             onApplyPromo={handleApplyPromo}
             onUpdateQty={handleUpdateQty}
             onUpdateSize={handleUpdateSize}
@@ -1507,6 +1615,9 @@ export default function App() {
             settings={settings}
             items={bag}
             promoApplied={promoApplied}
+            appliedPromo={appliedPromo}
+            appliedPromoCode={appliedPromo?.code}
+            customerProfile={isSignedIn ? profile : undefined}
             onPlaceOrder={handlePlaceOrder}
             onNavigate={(next) => navigate(next)}
           />
@@ -1537,10 +1648,14 @@ export default function App() {
               bagCount={bagCount}
               isSignedIn={isSignedIn}
               onSetSignedIn={(next) => {
-                setIsSignedIn(next);
-                showToast(next ? `Welcome back, ${profile.name.split(' ')[0]}` : 'Signed out');
+                if (!next) {
+                  handleCustomerSignOut();
+                } else {
+                  setIsSignedIn(true);
+                }
               }}
               onUpdateProfile={handleUpdateProfile}
+              onUpdatePassword={handleUpdateCustomerPassword}
               onAddAddress={handleAddAddress}
               onUpdateAddress={handleUpdateAddress}
               onDeleteAddress={handleDeleteAddress}
@@ -1557,14 +1672,8 @@ export default function App() {
             />
           ) : (
             <CustomerAuthGate
-              defaultEmail={profile.email}
-              defaultName={profile.name}
               savedCount={savedIds.length}
-              onSignIn={({ name, email }) => {
-                handleUpdateProfile({ name, email });
-                setIsSignedIn(true);
-                showToast(`Welcome back, ${name.split(' ')[0]}`);
-              }}
+              onSignIn={handleCustomerSignIn}
               onNavigate={(next) => navigate(next)}
             />
           )
@@ -1576,7 +1685,11 @@ export default function App() {
             onNavigate={(next) => navigate(next)}
           />
         ) : route === 'admin' ? (
-          adminSession ? (
+          adminSession && adminWorkspaceLoading ? (
+            <div className="bg-[#121212] min-h-screen flex items-center justify-center px-4">
+              <OvaiiSpinner size="lg" tone="light" />
+            </div>
+          ) : adminSession ? (
             <AdminDashboard
               products={products}
               orders={orders}
@@ -1593,53 +1706,52 @@ export default function App() {
               team={team}
               users={users}
               settings={settings}
+              dbEngine={dbEngine}
+              resendConfigured={resendConfigured}
               adminSession={adminSession}
               onAdminSignOut={() => {
+                setAdminToken(null);
                 setAdminSession(null);
+                setDispatches([]);
+                setTeam([]);
+                setUsers([]);
+                setAbandonedCarts([]);
+                setActivityLog([]);
+                setBroadcasts([]);
+                if (!isSignedIn) {
+                  setOrders([]);
+                  setReturns([]);
+                }
                 showToast('Signed out of Admin Portal');
               }}
               onAddProduct={handleAddProduct}
               onUpdateProduct={handleUpdateProduct}
               onDeleteProduct={handleDeleteProduct}
               onUpdateOrder={handleUpdateOrder}
-            onReviewReturn={handleReviewReturn}
-            onAddCollection={handleAddCollection}
-            onUpdateCollection={handleUpdateCollection}
-            onToggleCollection={handleToggleCollection}
-            onDeleteCollection={handleDeleteCollection}
-            onAddCategory={handleAddCategory}
-            onUpdateCategory={handleUpdateCategory}
-            onDeleteCategory={handleDeleteCategory}
-            onAddDiscount={handleAddDiscount}
-            onToggleDiscount={handleToggleDiscount}
-            onDeleteDiscount={handleDeleteDiscount}
-            onAddCampaign={handleAddCampaign}
-            onDeleteCampaign={handleDeleteCampaign}
-            onSendBroadcast={handleSendBroadcast}
-            onRemindAbandonedCart={handleRemindAbandonedCart}
-            onAddTeamMember={(m) => {
-              handleAddTeamMember(m);
-              logActivity(`Invited ${m.name} (${m.role})`, 'team');
-            }}
-            onUpdateTeamMember={(id, patch) => {
-              handleUpdateTeamMember(id, patch);
-              if (patch.role || patch.status) {
-                logActivity(`Updated team member access`, 'team');
-              }
-            }}
-            onRemoveTeamMember={(id) => {
-              handleRemoveTeamMember(id);
-              logActivity('Removed team member', 'team');
-            }}
-            onAddUser={handleAddUser}
-            onUpdateUser={handleUpdateUser}
-            onRemoveUser={handleRemoveUser}
-            onUpdateSettings={(patch) => {
-              handleUpdateSettings(patch);
-              if (patch.pageWidths) {
-                logActivity('Updated page layout widths', 'settings');
-              }
-            }}
+              onReviewReturn={handleReviewReturn}
+              onAddCollection={handleAddCollection}
+              onUpdateCollection={handleUpdateCollection}
+              onToggleCollection={handleToggleCollection}
+              onDeleteCollection={handleDeleteCollection}
+              onAddCategory={handleAddCategory}
+              onUpdateCategory={handleUpdateCategory}
+              onDeleteCategory={handleDeleteCategory}
+              onAddDiscount={handleAddDiscount}
+              onToggleDiscount={handleToggleDiscount}
+              onDeleteDiscount={handleDeleteDiscount}
+              onAddCampaign={handleAddCampaign}
+              onDeleteCampaign={handleDeleteCampaign}
+              onSendBroadcast={handleSendBroadcast}
+              onRemindAbandonedCart={handleRemindAbandonedCart}
+              onAddTeamMember={handleAddTeamMember}
+              onUpdateTeamMember={handleUpdateTeamMember}
+              onRemoveTeamMember={handleRemoveTeamMember}
+              onAddUser={handleAddUser}
+              onUpdateUser={handleUpdateUser}
+              onRemoveUser={handleRemoveUser}
+              onUpdateSettings={handleUpdateSettings}
+              onMigrateCatalog={handleMigrateCatalog}
+              onDispatchesUpdated={setDispatches}
               onNavigate={(next) => navigate(next)}
               featuredBrands={featuredBrands}
               onAddBrand={handleAddBrand}
@@ -1669,15 +1781,24 @@ export default function App() {
               emailTemplates={emailTemplates}
               onUpdateEmailTemplate={handleUpdateEmailTemplate}
               onResetEmailTemplate={handleResetEmailTemplate}
-              onSendTestEmail={handleSendTestEmail}
             />
           ) : (
             <AdminAuthGate
-              team={team}
               onSignIn={(session) => {
                 setAdminSession(session);
-                logActivity(`Signed in to Admin Portal (${session.role})`, 'team', session.name);
-                showToast(`Signed in as ${session.name} (${session.role})`);
+                setAdminWorkspaceLoading(true);
+                hydrateAdminWorkspace()
+                  .then(() => {
+                    showToast(`Signed in as ${session.name} (${session.role})`);
+                  })
+                  .catch((err) => {
+                    showToast(
+                      err instanceof Error ? err.message : 'Signed in, failed to load admin data'
+                    );
+                  })
+                  .finally(() => {
+                    setAdminWorkspaceLoading(false);
+                  });
               }}
               onNavigate={(next) => navigate(next)}
             />
@@ -1717,10 +1838,17 @@ export default function App() {
             onQuickAdd={(p, size) => handleAddToBag(p, size)}
             onNavigate={(next) => navigate(next)}
           />
-        ) : route === 'page' || route === 'faq' || route === 'delivery' || route === 'privacy' || route === 'terms' ? (
+        ) : route === 'page' ||
+          route === 'faq' ||
+          route === 'delivery' ||
+          route === 'privacy' ||
+          route === 'terms' ? (
           <InfoPolicyPage
             slug={
-              route === 'faq' || route === 'delivery' || route === 'privacy' || route === 'terms'
+              route === 'faq' ||
+              route === 'delivery' ||
+              route === 'privacy' ||
+              route === 'terms'
                 ? route
                 : activePageSlug
             }

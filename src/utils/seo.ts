@@ -202,8 +202,8 @@ export function applyRouteSeo({
 
   const routeMeta: Partial<Record<RoutePath, { title: string; desc: string }>> = {
     home: {
-      title: `${storeName} — Contemporary Women's & Men's Fashion`,
-      desc: `Discover new-season outerwear, tailoring, dresses, footwear, and everyday essentials. Shop ${storeName} with express worldwide delivery.`,
+      title: `${storeName} — UK African & Contemporary Fashion`,
+      desc: `London-based fashion house rooted in African contemporary style and global wardrobes—tailoring, outerwear, dresses, footwear, and tracked UK & worldwide delivery at ${storeName}.`,
     },
     women: {
       title: `Women's Fashion & New Season Edit | ${storeName}`,

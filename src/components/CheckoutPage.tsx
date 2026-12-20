@@ -9,7 +9,8 @@ import {
   RotateCcw,
   Truck,
 } from 'lucide-react';
-import { buildCarrierTrackingUrl, INITIAL_COURIERS } from '../data/cmsSeeds';
+import { INITIAL_COURIERS } from '../data/cmsSeeds';
+import { api, type EmailDeliveryResult } from '../utils/api';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import {
   buildMailtoUrl,
@@ -20,6 +21,7 @@ import {
 import type {
   CartItem,
   CourierPartner,
+  CustomerProfile,
   OrderRecord,
   Product,
   RoutePath,
@@ -33,7 +35,10 @@ interface CheckoutPageProps {
   settings: StoreSettings;
   items: CartItem[];
   promoApplied: boolean;
-  onPlaceOrder: (order: OrderRecord) => void;
+  appliedPromo?: { code: string; type: 'percent' | 'fixed'; value: number } | null;
+  appliedPromoCode?: string;
+  customerProfile?: CustomerProfile;
+  onPlaceOrder: (order: OrderRecord, emailDelivery: EmailDeliveryResult) => void;
   onNavigate: (route: RoutePath) => void;
 }
 
@@ -43,6 +48,9 @@ export function CheckoutPage({
   settings,
   items,
   promoApplied,
+  appliedPromo,
+  appliedPromoCode,
+  customerProfile,
   onPlaceOrder,
   onNavigate,
 }: CheckoutPageProps) {
@@ -51,14 +59,18 @@ export function CheckoutPage({
   const defaultCourier =
     availableCouriers.find((c) => c.isDefaultStandard) ?? availableCouriers[0];
 
-  const [customerName, setCustomerName] = useState('');
-  const [email, setEmail] = useState('');
-  const [address, setAddress] = useState('');
-  const [city, setCity] = useState('');
-  const [postalCode, setPostalCode] = useState('');
+  const [customerName, setCustomerName] = useState(customerProfile?.name ?? '');
+  const [email, setEmail] = useState(customerProfile?.email ?? '');
+  const [phone, setPhone] = useState(customerProfile?.phone ?? '');
+  const [address, setAddress] = useState(customerProfile?.address ?? '');
+  const [city, setCity] = useState(customerProfile?.city ?? '');
+  const [postalCode, setPostalCode] = useState(customerProfile?.postalCode ?? '');
   const [selectedCourierId, setSelectedCourierId] = useState<string>(defaultCourier?.id ?? '');
-  const [paymentMethod, setPaymentMethod] = useState<'card' | 'paypal'>('card');
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'paypal' | 'bank'>('card');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
+  const [emailResult, setEmailResult] = useState<EmailDeliveryResult | null>(null);
 
   const selectedCourier =
     availableCouriers.find((c) => c.id === selectedCourierId) ?? defaultCourier;
@@ -76,7 +88,14 @@ export function CheckoutPage({
     (sum, entry) => sum + entry.product.price * entry.quantity,
     0
   );
-  const discount = promoApplied ? subtotal * (settings.promoDiscountPercent / 100) : 0;
+  const discount = promoApplied
+    ? appliedPromo
+      ? appliedPromo.type === 'percent'
+        ? subtotal * (appliedPromo.value / 100)
+        : Math.min(subtotal, appliedPromo.value)
+      : subtotal * (settings.promoDiscountPercent / 100)
+    : 0;
+  const resolvedPromoCode = appliedPromo?.code || appliedPromoCode || settings.promoCode;
   const afterDiscount = Math.max(0, subtotal - discount);
   const isFreeStandard =
     selectedCourier &&
@@ -91,66 +110,40 @@ export function CheckoutPage({
       : settings.standardShippingFee;
   const total = afterDiscount + shipping;
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const courierCode = selectedCourier?.code || 'OVX';
-    const trackingNumber = `${courierCode}-${Math.floor(10000000 + Math.random() * 89999999)}`;
-    const carrierUrl = buildCarrierTrackingUrl(
-      selectedCourier?.trackingUrlTemplate,
-      trackingNumber
-    );
-    const order: OrderRecord = {
-      orderNumber: `OV-${Math.floor(100000 + Math.random() * 900000)}`,
-      customerName: customerName.trim(),
-      email: email.trim(),
-      address: address.trim(),
-      city: city.trim(),
-      postalCode: postalCode.trim().toUpperCase(),
-      deliveryMethod: selectedCourier
-        ? `${selectedCourier.name} — ${selectedCourier.serviceLevel} (${selectedCourier.etaText})`
-        : 'Standard Delivery (3–5 working days)',
-      paymentLabel: paymentMethod === 'card' ? 'Credit / Debit Card (Demo)' : 'PayPal (Demo)',
-      subtotal,
-      discount,
-      shipping,
-      total,
-      items: detailedItems.map((e) => ({
-        productId: e.productId,
-        title: e.product.title,
-        brand: e.product.brand,
-        colourName: e.colourName,
-        size: e.size,
-        quantity: e.quantity,
-        unitPrice: e.product.price,
-        image: e.image,
-      })),
-      placedAt: new Date().toLocaleDateString('en-GB', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-      }),
-      status: 'Pending payment',
-      trackingNumber,
-      courierId: selectedCourier?.id,
-      courier: selectedCourier?.name ?? 'Standard Courier',
-      courierTrackingUrl: carrierUrl ?? undefined,
-      estimatedDelivery: selectedCourier?.etaText ?? '3–5 working days',
-      trackingEvents: [
-        {
-          label: `Order placed — assigned to ${selectedCourier?.name ?? 'Courier'}`,
-          timestamp: new Date().toLocaleString('en-GB', {
-            day: 'numeric',
-            month: 'short',
-            hour: '2-digit',
-            minute: '2-digit',
-          }),
-          location: 'Online Store',
-        },
-      ],
-    };
-    onPlaceOrder(order);
-    setConfirmedOrder(order);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    setSubmitError(null);
+    setSubmitting(true);
+
+    try {
+      const res = await api.placeOrder({
+        customerName: customerName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim() || undefined,
+        address: address.trim(),
+        city: city.trim(),
+        postalCode: postalCode.trim().toUpperCase(),
+        courierId: selectedCourier?.id,
+        paymentMethod,
+        promoCode: promoApplied ? resolvedPromoCode : undefined,
+        items: detailedItems.map((entry) => ({
+          productId: entry.productId,
+          colourId: entry.colourId,
+          colourName: entry.colourName,
+          size: entry.size,
+          quantity: entry.quantity,
+        })),
+      });
+
+      onPlaceOrder(res.order, res.emailDelivery);
+      setConfirmedOrder(res.order);
+      setEmailResult(res.emailDelivery);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to place order.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   if (confirmedOrder) {
@@ -166,9 +159,22 @@ export function CheckoutPage({
               <h1 className="text-2xl font-extrabold text-neutral-950 mt-0.5">
                 Thank you for your order
               </h1>
-              <p className="text-sm text-neutral-600 mt-1">
-                Confirmation sent to <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
-              </p>
+              {emailResult?.sent ? (
+                <p className="text-sm text-neutral-600 mt-1">
+                  Order confirmation email sent via Resend to{' '}
+                  <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
+                </p>
+              ) : (
+                <p className="text-sm text-neutral-600 mt-1">
+                  Order saved for{' '}
+                  <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
+                  {emailResult?.provider === 'unconfigured'
+                    ? ' Configure RESEND_API_KEY on the server to enable automatic email delivery.'
+                    : emailResult?.error
+                      ? ` Email notice: ${emailResult.error}`
+                      : ''}
+                </p>
+              )}
             </div>
           </div>
 
@@ -185,7 +191,7 @@ export function CheckoutPage({
                   </p>
                 </div>
                 <span className="font-bold tabular-nums">
-                  ${(item.unitPrice * item.quantity).toFixed(2)}
+                  {formatMoney(item.unitPrice * item.quantity, settings.currency)}
                 </span>
               </div>
             ))}
@@ -225,7 +231,7 @@ export function CheckoutPage({
               )}
               <p className="mt-1">{confirmedOrder.paymentLabel}</p>
               <p className="font-bold text-neutral-950 mt-2 tabular-nums">
-                Total paid: {formatMoney(confirmedOrder.total, settings.currency)}
+                Total: {formatMoney(confirmedOrder.total, settings.currency)}
               </p>
             </div>
           </div>
@@ -340,18 +346,29 @@ export function CheckoutPage({
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Alex Morgan"
+                    placeholder="Full name"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
                 </label>
-                <label className="block sm:col-span-2">
+                <label className="block">
                   <span className="text-xs font-bold uppercase text-neutral-700">Email address</span>
                   <input
                     required
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="alex@example.com"
+                    placeholder="you@example.com"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold uppercase text-neutral-700">Phone number</span>
+                  <input
+                    type="tel"
+                    required={settings.requirePhoneCheckout ?? false}
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+44 7700 900000"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
                 </label>
@@ -362,7 +379,7 @@ export function CheckoutPage({
                     type="text"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="42 Camden High Street"
+                    placeholder="Street and building number"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
                 </label>
@@ -373,7 +390,7 @@ export function CheckoutPage({
                     type="text"
                     value={city}
                     onChange={(e) => setCity(e.target.value)}
-                    placeholder="London"
+                    placeholder="City"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
                 </label>
@@ -384,7 +401,7 @@ export function CheckoutPage({
                     type="text"
                     value={postalCode}
                     onChange={(e) => setPostalCode(e.target.value)}
-                    placeholder="NW1 0JH"
+                    placeholder="Postal / ZIP code"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm uppercase focus:outline-none focus:border-neutral-950"
                   />
                 </label>
@@ -450,7 +467,7 @@ export function CheckoutPage({
               <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950 mb-2">
                 3. Payment Method
               </h2>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('card')}
@@ -473,9 +490,20 @@ export function CheckoutPage({
                 >
                   PayPal
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('bank')}
+                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                    paymentMethod === 'bank'
+                      ? 'bg-neutral-950 text-white border-neutral-950'
+                      : 'border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  Bank Transfer
+                </button>
               </div>
               <p className="text-xs text-neutral-500 pt-1">
-                Simulated checkout — no real card details or payment required.
+                Orders are validated server-side against live inventory and confirmed via email.
               </p>
             </section>
           </div>
@@ -503,7 +531,7 @@ export function CheckoutPage({
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="font-bold text-neutral-950 tabular-nums">
-                      ${(entry.product.price * entry.quantity).toFixed(2)}
+                      {formatMoney(entry.product.price * entry.quantity, settings.currency)}
                     </p>
                     <p className="text-neutral-700 line-clamp-2 mt-0.5">{entry.product.title}</p>
                     <p className="text-neutral-500 mt-1">
@@ -517,12 +545,12 @@ export function CheckoutPage({
             <div className="border-t border-neutral-200 pt-4 space-y-2 text-sm tabular-nums">
               <div className="flex justify-between text-neutral-700">
                 <span>Subtotal</span>
-                <span>${subtotal.toFixed(2)}</span>
+                <span>{formatMoney(subtotal, settings.currency)}</span>
               </div>
               {discount > 0 && (
                 <div className="flex justify-between text-[#018849] font-semibold">
-                  <span>Promo ({settings.promoCode})</span>
-                  <span>-${discount.toFixed(2)}</span>
+                  <span>Promo ({resolvedPromoCode})</span>
+                  <span>-{formatMoney(discount, settings.currency)}</span>
                 </div>
               )}
               <div className="flex justify-between text-neutral-700">
@@ -530,11 +558,11 @@ export function CheckoutPage({
                   <Truck className="w-3.5 h-3.5" />
                   Delivery
                 </span>
-                <span>{shipping === 0 ? 'Free' : `$${shipping.toFixed(2)}`}</span>
+                <span>{shipping === 0 ? 'Free' : formatMoney(shipping, settings.currency)}</span>
               </div>
               <div className="flex justify-between pt-3 border-t border-neutral-200 text-base font-extrabold text-neutral-950">
                 <span>Total to pay</span>
-                <span>${total.toFixed(2)}</span>
+                <span>{formatMoney(total, settings.currency)}</span>
               </div>
             </div>
 
@@ -546,11 +574,18 @@ export function CheckoutPage({
               </p>
             </div>
 
+            {submitError && (
+              <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-2">
+                {submitError}
+              </p>
+            )}
+
             <button
               type="submit"
-              className="w-full h-12 bg-[#018849] hover:bg-[#006d3a] text-white text-sm font-extrabold uppercase tracking-[0.06em] transition-colors"
+              disabled={submitting}
+              className="w-full h-12 bg-[#018849] hover:bg-[#006d3a] disabled:opacity-60 text-white text-sm font-extrabold uppercase tracking-[0.06em] transition-colors"
             >
-              Place Order
+              {submitting ? 'Placing Order...' : 'Place Order'}
             </button>
           </aside>
         </form>

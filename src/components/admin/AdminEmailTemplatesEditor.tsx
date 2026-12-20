@@ -1,20 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { User } from 'firebase/auth';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   Code2,
   Copy,
   Download,
   Eye,
-  LogOut,
   Mail,
   Monitor,
   RotateCcw,
   Search,
   Send,
-  ShieldCheck,
   Smartphone,
-  Truck,
   X,
 } from 'lucide-react';
 import {
@@ -22,6 +18,7 @@ import {
   EMAIL_MERGE_TOKENS,
   INITIAL_EMAIL_TEMPLATES,
 } from '../../data/emailTemplatesSeed';
+import { api } from '../../utils/api';
 import {
   buildEmailMergeContext,
   interpolateEmailTokens,
@@ -29,18 +26,13 @@ import {
   renderEmailPlainText,
   resolveTemplateFields,
 } from '../../utils/emailRenderer';
-import {
-  initGmailAuth,
-  sendEmailViaGmail,
-  signInWithGoogleForGmail,
-  signOutGmail,
-} from '../../utils/gmailSender';
-import { ORDER_PROGRESS_STEPS, formatMoney } from '../../utils/layout';
+import { formatMoney } from '../../utils/layout';
 import type {
   CollectionItem,
   EmailTemplateCategory,
   EmailTemplateId,
   EmailTemplateRecord,
+  NotificationDispatch,
   OrderRecord,
   Product,
   ReturnRequest,
@@ -54,9 +46,11 @@ interface AdminEmailTemplatesEditorProps {
   returns: ReturnRequest[];
   collections: CollectionItem[];
   products: Product[];
+  resendConfigured?: boolean;
   onUpdateTemplate: (id: EmailTemplateId, patch: Partial<EmailTemplateRecord>) => void;
   onResetTemplate: (id: EmailTemplateId) => void;
-  onSendTestEmail: (payload: {
+  onDispatchesUpdated?: (dispatches: NotificationDispatch[]) => void;
+  onSendTestEmail?: (payload: {
     template: EmailTemplateRecord;
     recipientEmail: string;
     subject: string;
@@ -95,8 +89,10 @@ export function AdminEmailTemplatesEditor({
   returns,
   collections,
   products,
+  resendConfigured = false,
   onUpdateTemplate,
   onResetTemplate,
+  onDispatchesUpdated,
   onSendTestEmail,
   flashSaved,
 }: AdminEmailTemplatesEditorProps) {
@@ -116,33 +112,17 @@ export function AdminEmailTemplatesEditor({
   const [sampleOrderNum, setSampleOrderNum] = useState<string>(orders[0]?.orderNumber ?? '');
   const [sampleReturnId, setSampleReturnId] = useState<string>(returns[0]?.id ?? '');
   const [sampleCollectionId, setSampleCollectionId] = useState<string>(collections[0]?.id ?? '');
-  const [sampleCustomerName, setSampleCustomerName] = useState('Clara Bennett');
+  const [sampleCustomerName, setSampleCustomerName] = useState('Valued Customer');
   const [testEmailTo, setTestEmailTo] = useState('fredrickomoke@gmail.com');
   const [testSentBanner, setTestSentBanner] = useState<string | null>(null);
   const [testErrorBanner, setTestErrorBanner] = useState<string | null>(null);
   const [copiedHtml, setCopiedHtml] = useState(false);
+  const [copiedOtp, setCopiedOtp] = useState(false);
 
-  // Gmail API OAuth state (access token held in memory only)
-  const [gmailUser, setGmailUser] = useState<User | null>(null);
-  const [gmailToken, setGmailToken] = useState<string | null>(null);
-  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
-  const [gmailAuthNotice, setGmailAuthNotice] = useState<string | null>(null);
-  const [isSendingGmail, setIsSendingGmail] = useState(false);
+  // Resend transactional dispatch state
+  const [isSendingResend, setIsSendingResend] = useState(false);
+  const [isSendingBatch, setIsSendingBatch] = useState(false);
   const [confirmSendOpen, setConfirmSendOpen] = useState(false);
-
-  useEffect(() => {
-    const unsubscribe = initGmailAuth(
-      (signedInUser, token) => {
-        setGmailUser(signedInUser);
-        setGmailToken(token);
-      },
-      () => {
-        setGmailUser(null);
-        setGmailToken(null);
-      }
-    );
-    return unsubscribe;
-  }, []);
 
   // Merge target cursor indicator
   const [activeTokenTarget, setActiveTokenTarget] = useState<'subject' | 'headline' | 'bodyText'>(
@@ -297,29 +277,13 @@ export function AdminEmailTemplatesEditor({
     flashSaved(`Downloaded ${activeTemplate.id}.html`);
   };
 
-  const handleGoogleConnect = async () => {
-    setIsSigningInGoogle(true);
-    setGmailAuthNotice(null);
-    setTestErrorBanner(null);
+  const handleCopyOtpCode = () => {
     try {
-      const result = await signInWithGoogleForGmail();
-      if (result) {
-        setGmailUser(result.user);
-        setGmailToken(result.accessToken);
-        flashSaved(`Connected Gmail as ${result.user.email ?? 'Google User'}`);
-      }
-    } catch {
-      setGmailAuthNotice('Google sign-in was cancelled or blocked. Please allow pop-ups and try again.');
-    } finally {
-      setIsSigningInGoogle(false);
-    }
-  };
-
-  const handleGoogleDisconnect = async () => {
-    await signOutGmail();
-    setGmailUser(null);
-    setGmailToken(null);
-    flashSaved('Disconnected Gmail account');
+      navigator.clipboard.writeText(mergeContext.otpCode);
+      setCopiedOtp(true);
+      window.setTimeout(() => setCopiedOtp(false), 1800);
+      flashSaved(`Copied code ${mergeContext.otpCode}`);
+    } catch {}
   };
 
   const handleRequestTestSend = (e?: FormEvent) => {
@@ -330,21 +294,22 @@ export function AdminEmailTemplatesEditor({
     setConfirmSendOpen(true);
   };
 
-  const executeConfirmedGmailSend = async () => {
+  const executeConfirmedResendSend = async () => {
     const cleanTo = testEmailTo.trim();
-    if (!cleanTo || !gmailToken) return;
-    setIsSendingGmail(true);
+    if (!cleanTo) return;
+    setIsSendingResend(true);
     setTestErrorBanner(null);
     try {
-      const sent = await sendEmailViaGmail({
-        accessToken: gmailToken,
+      const sent = await api.sendEmailViaResend({
         to: cleanTo,
         subject: renderedSubject,
         htmlBody: renderedHtml,
         textBody: renderedPlain,
-        fromName: settings.storeName,
+        templateName: activeTemplate.name,
+        orderNumber: mergeContext.vars.order_number,
       });
-      onSendTestEmail({
+      onDispatchesUpdated?.(sent.dispatches);
+      onSendTestEmail?.({
         template: activeTemplate,
         recipientEmail: cleanTo,
         subject: renderedSubject,
@@ -353,49 +318,74 @@ export function AdminEmailTemplatesEditor({
         orderNumber: mergeContext.vars.order_number,
       });
       setTestSentBanner(
-        `Real email delivered to ${cleanTo} via Gmail (Message ID: ${sent.id}).`
+        `Email delivered to ${cleanTo} via Resend${sent.messageId ? ` (Message ID: ${sent.messageId})` : ''}.`
       );
       setConfirmSendOpen(false);
-      flashSaved(`Delivered to ${cleanTo}`);
+      flashSaved(`Delivered to ${cleanTo} via Resend`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to send via Gmail';
-      if (msg === 'AUTH_EXPIRED') {
-        setGmailToken(null);
-        setGmailUser(null);
-        setGmailAuthNotice('Your Google session expired. Please sign in with Google again.');
-        setTestErrorBanner('Session expired — please reconnect Gmail and try again.');
-      } else {
-        setTestErrorBanner(msg);
-      }
+      const msg = err instanceof Error ? err.message : 'Unable to send via Resend.';
+      setTestErrorBanner(msg);
       setConfirmSendOpen(false);
     } finally {
-      setIsSendingGmail(false);
+      setIsSendingResend(false);
     }
   };
 
-  const executeLocalDispatchOnly = () => {
+  const handleSendThreeSamples = async () => {
     const cleanTo = testEmailTo.trim();
     if (!cleanTo) return;
-    onSendTestEmail({
-      template: activeTemplate,
-      recipientEmail: cleanTo,
-      subject: renderedSubject,
-      plainBody: renderedPlain,
-      htmlBody: renderedHtml,
-      orderNumber: mergeContext.vars.order_number,
-    });
-    setTestSentBanner(
-      `Queued in local dispatch log for ${cleanTo} (Orders → Automated Dispatches). Connect Gmail above for real inbox delivery.`
-    );
-    setConfirmSendOpen(false);
-  };
+    setIsSendingBatch(true);
+    setTestErrorBanner(null);
+    setTestSentBanner(null);
 
-  const headerThemeBgClass =
-    activeTemplate.headerTheme === 'obsidian'
-      ? 'bg-neutral-950 text-white'
-      : activeTemplate.headerTheme === 'emerald'
-        ? 'bg-[#018849] text-white'
-        : 'bg-white text-neutral-950 border-b border-neutral-200';
+    const sampleIds: EmailTemplateId[] = ['welcome', 'order_confirmation', 'order_shipped'];
+    const delivered: string[] = [];
+
+    try {
+      for (const tplId of sampleIds) {
+        const tpl =
+          templates.find((t) => t.id === tplId) ??
+          INITIAL_EMAIL_TEMPLATES.find((t) => t.id === tplId);
+        if (!tpl) continue;
+        const ctx = buildEmailMergeContext({
+          settings,
+          products,
+          templateId: tpl.id,
+          order: boundOrder,
+          returnRequest: boundReturn,
+          collection: boundCollection,
+          customerName: sampleCustomerName,
+          customerEmail: cleanTo,
+          outcome: 'Approved',
+        });
+        const fields = resolveTemplateFields(tpl, 'Approved');
+        const subject = interpolateEmailTokens(fields.subject, ctx.vars);
+        const htmlBody = renderEmailHtml(tpl, ctx, settings, 'Approved', window.location.origin);
+        const textBody = renderEmailPlainText(tpl, ctx, settings, 'Approved');
+        const sent = await api.sendEmailViaResend({
+          to: cleanTo,
+          subject,
+          htmlBody,
+          textBody,
+          templateName: tpl.name,
+          orderNumber: ctx.vars.order_number,
+        });
+        onDispatchesUpdated?.(sent.dispatches);
+        delivered.push(tpl.name);
+      }
+      setTestSentBanner(
+        `Sent ${delivered.length} sample emails to ${cleanTo}: ${delivered.join(', ')}.`
+      );
+      flashSaved(`Sent ${delivered.length} templates to ${cleanTo}`);
+    } catch (err) {
+      const partial = delivered.length > 0 ? ` (Sent so far: ${delivered.join(', ')})` : '';
+      setTestErrorBanner(
+        `${err instanceof Error ? err.message : 'Unable to send sample emails.'}${partial}`
+      );
+    } finally {
+      setIsSendingBatch(false);
+    }
+  };
 
   const activeCount = templates.filter((t) => t.enabled).length;
 
@@ -411,42 +401,23 @@ export function AdminEmailTemplatesEditor({
             Transactional &amp; Lifecycle Email Templates
           </h2>
           <p className="text-xs text-neutral-500 mt-1">
-            {activeCount} of {templates.length} automated triggers active · Edits automatically sync to store order &amp; return dispatches.
+            {activeCount} of {templates.length} automated triggers active · Dispatched automatically via Resend on real orders &amp; status updates.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {gmailUser && gmailToken ? (
-            <div className="h-9 px-3 bg-neutral-50 border border-neutral-300 text-xs inline-flex items-center gap-2">
-              <span className="font-bold text-[#018849]">Gmail Ready:</span>
-              <span className="text-neutral-800 truncate max-w-[180px]">
-                {gmailUser.email ?? 'Connected'}
-              </span>
-              <button
-                type="button"
-                onClick={handleGoogleDisconnect}
-                className="text-neutral-500 hover:text-rose-600 inline-flex items-center gap-1 ml-1"
-                title="Sign out of Gmail"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={isSigningInGoogle}
-              onClick={handleGoogleConnect}
-              className="h-9 px-3.5 bg-white border border-neutral-300 hover:border-neutral-950 text-xs font-bold text-neutral-900 inline-flex items-center gap-2 whitespace-nowrap shadow-xs disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-              </svg>
-              <span>{isSigningInGoogle ? 'Connecting...' : 'Sign in with Google'}</span>
-            </button>
-          )}
+          <div
+            className={`h-9 px-3 border text-xs inline-flex items-center gap-2 ${
+              resendConfigured
+                ? 'bg-[#e6f4ec]/60 border-[#018849]/35 text-[#0c5d37]'
+                : 'bg-amber-50 border-amber-200 text-amber-800'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-bold">
+              {resendConfigured ? 'Resend Ready' : 'RESEND_API_KEY needed in Secrets'}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -932,11 +903,15 @@ export function AdminEmailTemplatesEditor({
                       onChange={(e) => setSampleOrderNum(e.target.value)}
                       className="mt-1 w-full h-9 px-2.5 border border-neutral-300 bg-white"
                     >
-                      {orders.map((o) => (
-                        <option key={o.orderNumber} value={o.orderNumber}>
-                          #{o.orderNumber} · {o.customerName} ({formatMoney(o.total, settings.currency)})
-                        </option>
-                      ))}
+                      {orders.length === 0 ? (
+                        <option value="">No live orders yet (using preview catalog items)</option>
+                      ) : (
+                        orders.map((o) => (
+                          <option key={o.orderNumber} value={o.orderNumber}>
+                            #{o.orderNumber} · {o.customerName} ({formatMoney(o.total, settings.currency)})
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
 
@@ -947,11 +922,15 @@ export function AdminEmailTemplatesEditor({
                       onChange={(e) => setSampleReturnId(e.target.value)}
                       className="mt-1 w-full h-9 px-2.5 border border-neutral-300 bg-white"
                     >
-                      {returns.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          #{r.id} · {r.customerName} ({r.status})
-                        </option>
-                      ))}
+                      {returns.length === 0 ? (
+                        <option value="">No return requests submitted yet</option>
+                      ) : (
+                        returns.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            #{r.id} · {r.customerName} ({r.status})
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
 
@@ -962,11 +941,15 @@ export function AdminEmailTemplatesEditor({
                       onChange={(e) => setSampleCollectionId(e.target.value)}
                       className="mt-1 w-full h-9 px-2.5 border border-neutral-300 bg-white"
                     >
-                      {collections.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
+                      {collections.length === 0 ? (
+                        <option value="">No collections available</option>
+                      ) : (
+                        collections.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
 
@@ -983,36 +966,21 @@ export function AdminEmailTemplatesEditor({
 
                 <form onSubmit={handleRequestTestSend} className="pt-3 border-t border-neutral-200 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-neutral-950">Send Real Test Email</p>
-                    <span className="text-[10px] font-bold uppercase text-neutral-500">
-                      {gmailToken ? 'Gmail Connected' : 'Sign in required'}
+                    <p className="font-bold text-neutral-950">Send Real Test Email via Resend</p>
+                    <span
+                      className={`text-[10px] font-bold uppercase ${
+                        resendConfigured ? 'text-[#018849]' : 'text-amber-700'
+                      }`}
+                    >
+                      {resendConfigured ? 'Resend Connected' : 'Key Required'}
                     </span>
                   </div>
 
-                  {!gmailToken && (
-                    <div className="bg-neutral-50 border border-neutral-200 p-3 space-y-2">
-                      <p className="text-[11px] text-neutral-600 leading-relaxed">
-                        Connect your Gmail account to deliver real formatted HTML emails directly to{' '}
-                        <span className="font-bold text-neutral-950">fredrickomoke@gmail.com</span>{' '}
-                        or any customer inbox.
-                      </p>
-                      <button
-                        type="button"
-                        disabled={isSigningInGoogle}
-                        onClick={handleGoogleConnect}
-                        className="w-full h-9 px-3 bg-white border border-neutral-300 hover:border-neutral-950 text-xs font-bold text-neutral-900 inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                      >
-                        <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                        </svg>
-                        <span>{isSigningInGoogle ? 'Signing in...' : 'Sign in with Google'}</span>
-                      </button>
-                      {gmailAuthNotice && (
-                        <p className="text-[11px] text-rose-600 font-semibold">{gmailAuthNotice}</p>
-                      )}
+                  {!resendConfigured && (
+                    <div className="bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-900 leading-relaxed">
+                      Add <span className="font-mono font-bold">RESEND_API_KEY</span> and{' '}
+                      <span className="font-mono font-bold">RESEND_FROM_EMAIL</span> in Settings → Secrets on your server to deliver real emails to{' '}
+                      <span className="font-bold">fredrickomoke@gmail.com</span> and customers.
                     </div>
                   )}
 
@@ -1029,10 +997,22 @@ export function AdminEmailTemplatesEditor({
                   </label>
                   <button
                     type="submit"
-                    className="w-full h-10 bg-[#018849] hover:bg-[#006d3a] text-white font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1.5"
+                    disabled={isSendingResend || isSendingBatch}
+                    className="w-full h-10 bg-[#018849] hover:bg-[#006d3a] disabled:opacity-60 text-white font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1.5"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    Send Test Email
+                    Send via Resend
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSendingResend || isSendingBatch}
+                    onClick={handleSendThreeSamples}
+                    className="w-full h-9 border border-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-60 text-neutral-950 font-extrabold uppercase tracking-[0.05em] inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    {isSendingBatch
+                      ? 'Sending 3 sample emails...'
+                      : 'Send 3 Samples (Welcome, Order, Shipped)'}
                   </button>
                   {testSentBanner && (
                     <div className="bg-[#e6f4ec] border border-[#018849]/30 p-2.5 text-[11px] font-semibold text-[#0c5d37]">
@@ -1110,6 +1090,20 @@ export function AdminEmailTemplatesEditor({
             </div>
 
             <div className="flex items-center gap-1.5">
+              {activeTemplate.showVerificationCode && (
+                <button
+                  type="button"
+                  onClick={handleCopyOtpCode}
+                  className="h-8 px-2.5 bg-white border border-neutral-300 hover:border-neutral-950 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  {copiedOtp ? (
+                    <Check className="w-3.5 h-3.5 text-[#018849]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedOtp ? 'Copied' : 'Copy Code'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleCopyHtml}
@@ -1162,234 +1156,29 @@ export function AdminEmailTemplatesEditor({
               </pre>
             </div>
           ) : (
-            <div className="bg-[#efefef] p-4 sm:p-5 overflow-y-auto max-h-[620px] flex justify-center">
+            <div className="bg-[#efefef] p-3 sm:p-4 flex justify-center">
               <div
-                className={`w-full bg-white border border-neutral-200 shadow-sm transition-all ${
-                  viewport === 'mobile' ? 'max-w-[360px]' : 'max-w-[580px]'
+                className={`w-full bg-white border border-neutral-200 shadow-sm transition-all overflow-hidden ${
+                  viewport === 'mobile' ? 'max-w-[375px]' : 'max-w-[620px]'
                 }`}
               >
-                {/* Brand Header Wordmark */}
-                <div className={`px-6 py-5 text-center ${headerThemeBgClass}`}>
-                  <span className="text-2xl font-extrabold tracking-[0.18em] lowercase">
-                    {settings.storeName}
-                  </span>
-                </div>
-
-                {/* Optional Editorial Hero Banner */}
-                {activeTemplate.showHeroBanner && activeTemplate.heroImageUrl && (
-                  <div className="w-full h-44 bg-neutral-100 overflow-hidden">
-                    <img
-                      src={activeTemplate.heroImageUrl}
-                      alt={resolvedFields.headline}
-                      className="w-full h-full object-cover object-center"
-                    />
-                  </div>
-                )}
-
-                {/* Email Core Copy */}
-                <div className="p-6 sm:p-7 space-y-4 text-neutral-900">
-                  <div>
-                    <p
-                      className="text-[10px] font-extrabold uppercase tracking-[0.14em]"
-                      style={{ color: resolvedFields.accentColor }}
-                    >
-                      {interpolateEmailTokens(resolvedFields.eyebrow, mergeContext.vars)}
-                    </p>
-                    <h3 className="text-xl font-extrabold tracking-[-0.02em] text-neutral-950 mt-1.5 leading-snug text-balance">
-                      {interpolateEmailTokens(resolvedFields.headline, mergeContext.vars)}
-                    </h3>
-                  </div>
-
-                  <div className="space-y-2.5 text-[13px] leading-relaxed text-neutral-700">
-                    <p className="font-bold text-neutral-950">
-                      {interpolateEmailTokens(activeTemplate.greeting, mergeContext.vars)}
-                    </p>
-                    {interpolateEmailTokens(resolvedFields.bodyText, mergeContext.vars)
-                      .split(/\n{2,}/)
-                      .map((para, idx) => (
-                        <p key={idx} className="whitespace-pre-line">
-                          {para}
-                        </p>
-                      ))}
-                  </div>
-
-                  {/* Verification / Security Passcode Block */}
-                  {activeTemplate.showVerificationCode && (
-                    <div className="bg-[#f4f4f4] border border-neutral-200 p-4 text-center space-y-1">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-neutral-500 flex items-center justify-center gap-1.5">
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        One-Time Verification Code
-                      </p>
-                      <p className="font-mono text-2xl font-extrabold tracking-[0.28em] text-neutral-950">
-                        {mergeContext.otpCode}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Courier & Tracking Stepper Block */}
-                  {activeTemplate.showTrackingTimeline && (
-                    <div className="bg-[#f8faf9] border border-[#018849]/25 p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-extrabold text-neutral-950 inline-flex items-center gap-1.5">
-                          <Truck className="w-3.5 h-3.5 text-[#018849]" />
-                          {mergeContext.courier}
-                        </span>
-                        <span className="font-mono text-[11px] font-bold text-neutral-600">
-                          {mergeContext.trackingNumber}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-neutral-600">
-                        {activeTemplate.id === 'order_delivered' ||
-                        mergeContext.orderStatusStep >= 4 ? (
-                          <>
-                            Delivery status:{' '}
-                            <span className="font-bold text-[#018849]">Delivered</span>
-                          </>
-                        ) : (
-                          <>
-                            Estimated arrival:{' '}
-                            <span className="font-bold text-neutral-950">{mergeContext.eta}</span>
-                          </>
-                        )}
-                      </p>
-                      <div className="grid grid-cols-5 gap-1 pt-1">
-                        {ORDER_PROGRESS_STEPS.map((st, idx) => {
-                          const done = idx <= mergeContext.orderStatusStep;
-                          return (
-                            <div key={st.key} className="text-center">
-                              <div
-                                className={`h-1.5 w-full mb-1.5 ${
-                                  done ? 'bg-[#018849]' : 'bg-neutral-200'
-                                }`}
-                              />
-                              <span
-                                className={`block text-[9px] leading-tight ${
-                                  done ? 'font-bold text-neutral-950' : 'text-neutral-400'
-                                }`}
-                              >
-                                {st.label}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Itemised Garment Summary Block */}
-                  {activeTemplate.showOrderSummary && mergeContext.items.length > 0 && (
-                    <div className="border border-neutral-200 p-4 space-y-3">
-                      <div className="flex items-center justify-between pb-2 border-b border-neutral-200 text-[11px] font-extrabold uppercase tracking-[0.06em] text-neutral-950">
-                        <span>Order Summary</span>
-                        <span className="font-mono">#{mergeContext.vars.order_number}</span>
-                      </div>
-                      <div className="divide-y divide-neutral-100">
-                        {mergeContext.items.map((it, idx) => (
-                          <div key={idx} className="py-2.5 flex items-center gap-3 text-xs">
-                            <img
-                              src={it.imageSrc}
-                              alt={it.title}
-                              className="w-11 h-14 object-cover bg-neutral-100 shrink-0"
-                            />
-                            <div className="flex-1 min-w-0">
-                              <p className="font-bold text-neutral-950 truncate">{it.title}</p>
-                              <p className="text-[11px] text-neutral-500">
-                                {it.colourName} · {it.size.split(' - ')[0]} · Qty {it.quantity}
-                              </p>
-                            </div>
-                            <span className="font-bold tabular-nums text-neutral-950 shrink-0">
-                              {formatMoney(it.unitPrice * it.quantity, settings.currency)}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="pt-2 border-t border-neutral-200 flex justify-between text-xs font-extrabold text-neutral-950 tabular-nums">
-                        <span>Total</span>
-                        <span>{formatMoney(mergeContext.total, settings.currency)}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Highlight / Policy Callout Box */}
-                  {resolvedFields.highlightBoxBody && (
-                    <div className="bg-[#f4f4f4] border border-neutral-200 p-3.5 space-y-1">
-                      {resolvedFields.highlightBoxTitle && (
-                        <p className="text-[11px] font-extrabold uppercase tracking-[0.06em] text-neutral-950">
-                          {interpolateEmailTokens(
-                            resolvedFields.highlightBoxTitle,
-                            mergeContext.vars
-                          )}
-                        </p>
-                      )}
-                      <p className="text-xs text-neutral-600 leading-relaxed">
-                        {interpolateEmailTokens(resolvedFields.highlightBoxBody, mergeContext.vars)}
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Primary CTA Button */}
-                  {resolvedFields.ctaLabel && (
-                    <div className="pt-1">
-                      <span
-                        className="inline-block px-6 py-3 text-white text-xs font-extrabold uppercase tracking-[0.08em]"
-                        style={{ backgroundColor: resolvedFields.accentColor }}
-                      >
-                        {interpolateEmailTokens(resolvedFields.ctaLabel, mergeContext.vars)}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Complete the Look Recommendations */}
-                  {activeTemplate.showRecommendations &&
-                    mergeContext.recommendations.length > 0 && (
-                      <div className="pt-4 border-t border-neutral-200 space-y-2.5">
-                        <p className="text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-500">
-                          Complete the Look
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                          {mergeContext.recommendations.map((rec) => (
-                            <div key={rec.id} className="space-y-1">
-                              <div className="aspect-[3/4] bg-neutral-100 overflow-hidden">
-                                <img
-                                  src={rec.image.src}
-                                  alt={rec.title}
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                              <p className="text-[10px] font-bold text-neutral-900 truncate">
-                                {rec.title}
-                              </p>
-                              <p className="text-[10px] font-semibold text-neutral-500 tabular-nums">
-                                {formatMoney(rec.price, settings.currency)}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                </div>
-
-                {/* Email Footer */}
-                <div className="bg-neutral-50 border-t border-neutral-200 px-6 py-4 text-center space-y-1 text-[11px] text-neutral-500">
-                  <p className="font-extrabold uppercase tracking-[0.1em] text-neutral-950">
-                    {settings.storeName}
-                  </p>
-                  <p>{interpolateEmailTokens(activeTemplate.footerNote, mergeContext.vars)}</p>
-                  <p className="text-[10px] text-neutral-400">
-                    Need help? Contact {settings.storeEmail}
-                  </p>
-                </div>
+                <iframe
+                  title={`Email Preview — ${activeTemplate.name}`}
+                  srcDoc={renderedHtml}
+                  sandbox="allow-same-origin"
+                  className="w-full h-[640px] border-0 bg-white block"
+                />
               </div>
             </div>
           )}
         </section>
       </div>
 
-      {/* Explicit Confirmation Modal Before Real Gmail Send */}
+      {/* Explicit Confirmation Modal Before Server-Side Resend Delivery */}
       {confirmSendOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
-          onClick={() => !isSendingGmail && setConfirmSendOpen(false)}
+          onClick={() => !isSendingResend && setConfirmSendOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1398,7 +1187,7 @@ export function AdminEmailTemplatesEditor({
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-neutral-200">
               <div>
                 <p className="text-[10px] font-extrabold uppercase tracking-[0.1em] text-[#018849]">
-                  Confirm Email Dispatch
+                  Confirm Resend Dispatch
                 </p>
                 <h3 className="text-base font-extrabold text-neutral-950 mt-0.5">
                   Send &ldquo;{activeTemplate.name}&rdquo;?
@@ -1406,7 +1195,7 @@ export function AdminEmailTemplatesEditor({
               </div>
               <button
                 type="button"
-                disabled={isSendingGmail}
+                disabled={isSendingResend}
                 onClick={() => setConfirmSendOpen(false)}
               >
                 <X className="w-5 h-5" />
@@ -1419,8 +1208,8 @@ export function AdminEmailTemplatesEditor({
                 <span className="font-extrabold text-neutral-950">{testEmailTo.trim()}</span>
               </p>
               <p>
-                <span className="font-bold text-neutral-600">From:</span>{' '}
-                <span>{gmailUser?.email ?? settings.storeEmail}</span>
+                <span className="font-bold text-neutral-600">Provider:</span>{' '}
+                <span>Resend ({settings.storeEmail})</span>
               </p>
               <p className="pt-1 border-t border-neutral-200">
                 <span className="font-bold text-neutral-600">Subject:</span>{' '}
@@ -1428,64 +1217,31 @@ export function AdminEmailTemplatesEditor({
               </p>
             </div>
 
-            {!gmailToken ? (
-              <div className="space-y-2.5">
-                <p className="text-neutral-600 leading-relaxed">
-                  Sign in with Google to deliver this formatted HTML email straight to{' '}
-                  <span className="font-bold text-neutral-950">{testEmailTo.trim()}</span>.
-                </p>
-                <button
-                  type="button"
-                  disabled={isSigningInGoogle}
-                  onClick={handleGoogleConnect}
-                  className="w-full h-10 px-4 bg-white border border-neutral-300 hover:border-neutral-950 text-xs font-bold text-neutral-900 inline-flex items-center justify-center gap-2 disabled:opacity-60"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48" aria-hidden="true">
-                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                  </svg>
-                  <span>{isSigningInGoogle ? 'Signing in...' : 'Sign in with Google'}</span>
-                </button>
-                <div className="flex justify-between gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmSendOpen(false)}
-                    className="h-9 px-4 border border-neutral-300 font-bold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={executeLocalDispatchOnly}
-                    className="h-9 px-4 border border-neutral-950 font-bold text-neutral-950 hover:bg-neutral-100"
-                  >
-                    Save to Dispatch Log Only
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  disabled={isSendingGmail}
-                  onClick={() => setConfirmSendOpen(false)}
-                  className="h-9 px-4 border border-neutral-300 font-bold disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={isSendingGmail}
-                  onClick={executeConfirmedGmailSend}
-                  className="h-9 px-5 bg-[#018849] hover:bg-[#006d3a] text-white font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 disabled:opacity-60"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {isSendingGmail ? 'Sending...' : 'Confirm & Send Email'}
-                </button>
+            {!resendConfigured && (
+              <div className="bg-amber-50 border border-amber-200 p-3 text-[11px] text-amber-900 leading-relaxed">
+                Note: If <span className="font-mono font-bold">RESEND_API_KEY</span> is not yet saved in Settings → Secrets, the server will return a configuration notice instead of sending.
               </div>
             )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={isSendingResend}
+                onClick={() => setConfirmSendOpen(false)}
+                className="h-9 px-4 border border-neutral-300 font-bold disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSendingResend}
+                onClick={executeConfirmedResendSend}
+                className="h-9 px-5 bg-[#018849] hover:bg-[#006d3a] text-white font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {isSendingResend ? 'Sending...' : 'Confirm & Send via Resend'}
+              </button>
+            </div>
           </div>
         </div>
       )}

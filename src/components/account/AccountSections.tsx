@@ -335,9 +335,14 @@ export function AccountAddressesSection({
 interface PersonalInfoProps {
   profile: CustomerProfile;
   onUpdateProfile: (patch: Partial<CustomerProfile>) => void;
+  onUpdatePassword?: (payload: { currentPassword?: string; newPassword: string }) => Promise<void>;
 }
 
-export function AccountPersonalInfoSection({ profile, onUpdateProfile }: PersonalInfoProps) {
+export function AccountPersonalInfoSection({
+  profile,
+  onUpdateProfile,
+  onUpdatePassword,
+}: PersonalInfoProps) {
   const [name, setName] = useState(profile.name);
   const [email, setEmail] = useState(profile.email);
   const [phone, setPhone] = useState(profile.phone);
@@ -346,6 +351,7 @@ export function AccountPersonalInfoSection({ profile, onUpdateProfile }: Persona
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleAvatarUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -371,21 +377,37 @@ export function AccountPersonalInfoSection({ profile, onUpdateProfile }: Persona
     window.setTimeout(() => setSavedMsg(false), 2200);
   };
 
-  const handleChangePassword = (e: FormEvent) => {
+  const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (newPwd.length < 6) {
-      setPwdMsg({ ok: false, text: 'New password must be at least 6 characters.' });
+    setPwdMsg(null);
+    if (newPwd.length < 8) {
+      setPwdMsg({ ok: false, text: 'Backup password must be at least 8 characters.' });
       return;
     }
     if (newPwd !== confirmPwd) {
       setPwdMsg({ ok: false, text: 'New passwords do not match.' });
       return;
     }
-    setCurrentPwd('');
-    setNewPwd('');
-    setConfirmPwd('');
-    setPwdMsg({ ok: true, text: 'Password updated successfully.' });
-    window.setTimeout(() => setPwdMsg(null), 2600);
+    if (!onUpdatePassword) return;
+    setSavingPwd(true);
+    try {
+      await onUpdatePassword({
+        currentPassword: profile.hasPassword ? currentPwd : undefined,
+        newPassword: newPwd,
+      });
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setPwdMsg({ ok: true, text: 'Backup password saved.' });
+      window.setTimeout(() => setPwdMsg(null), 3000);
+    } catch (err) {
+      setPwdMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update backup password.',
+      });
+    } finally {
+      setSavingPwd(false);
+    }
   };
 
   const initials = (profile.name || 'O')
@@ -494,43 +516,49 @@ export function AccountPersonalInfoSection({ profile, onUpdateProfile }: Persona
         </button>
       </form>
 
-      {/* Change Password */}
+      {/* Optional Backup Password */}
       <form
         onSubmit={handleChangePassword}
         className="bg-white border border-neutral-200 p-5 sm:p-8 space-y-4"
       >
         <div className="pb-3 border-b border-neutral-200">
-          <h3 className="text-sm font-extrabold text-neutral-950">Change Password</h3>
+          <h3 className="text-sm font-extrabold text-neutral-950">Backup Password (Optional)</h3>
           <p className="text-xs text-neutral-500 mt-0.5">
-            Password changes take effect on your next sign-in once backend authentication is connected.
+            Your primary sign-in uses a one-time email code (OTP). You can set an optional backup password here if you ever want password sign-in too.
           </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className={`grid grid-cols-1 ${profile.hasPassword ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3.5`}>
+          {profile.hasPassword && (
+            <label className="block">
+              <span className="text-xs font-semibold text-neutral-700">Current password</span>
+              <input
+                required
+                type="password"
+                value={currentPwd}
+                onChange={(e) => setCurrentPwd(e.target.value)}
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
+              />
+            </label>
+          )}
           <label className="block">
-            <span className="text-xs font-semibold text-neutral-700">Current password</span>
+            <span className="text-xs font-semibold text-neutral-700">
+              {profile.hasPassword ? 'New password (min 8 chars)' : 'Backup password (min 8 chars)'}
+            </span>
             <input
               required
               type="password"
-              value={currentPwd}
-              onChange={(e) => setCurrentPwd(e.target.value)}
-              className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
-            />
-          </label>
-          <label className="block">
-            <span className="text-xs font-semibold text-neutral-700">New password</span>
-            <input
-              required
-              type="password"
+              minLength={8}
               value={newPwd}
               onChange={(e) => setNewPwd(e.target.value)}
               className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
             />
           </label>
           <label className="block">
-            <span className="text-xs font-semibold text-neutral-700">Confirm new password</span>
+            <span className="text-xs font-semibold text-neutral-700">Confirm password</span>
             <input
               required
               type="password"
+              minLength={8}
               value={confirmPwd}
               onChange={(e) => setConfirmPwd(e.target.value)}
               className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
@@ -544,9 +572,14 @@ export function AccountPersonalInfoSection({ profile, onUpdateProfile }: Persona
         )}
         <button
           type="submit"
-          className="h-9 px-5 border border-neutral-950 hover:bg-neutral-950 hover:text-white text-xs font-extrabold uppercase tracking-[0.05em] transition-colors"
+          disabled={savingPwd}
+          className="h-9 px-5 border border-neutral-950 hover:bg-neutral-950 hover:text-white disabled:opacity-60 text-xs font-extrabold uppercase tracking-[0.05em] transition-colors"
         >
-          Update password
+          {savingPwd
+            ? 'Saving...'
+            : profile.hasPassword
+              ? 'Update backup password'
+              : 'Set backup password'}
         </button>
       </form>
     </div>
