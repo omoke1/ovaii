@@ -255,13 +255,20 @@ export function createTestEmailDispatch(params: {
 }
 
 export function downloadOrderInvoiceFile(order: OrderRecord, settings: StoreSettings): void {
-  const text = formatOrderInvoiceText(order, settings);
-  const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `OVAII-Invoice-${order.orderNumber}.txt`;
-  a.click();
-  URL.revokeObjectURL(url);
+  void import('./invoicePdf.ts')
+    .then(({ generateOrderInvoicePdf }) => {
+      generateOrderInvoicePdf(order, settings);
+    })
+    .catch(() => {
+      // Fallback only if PDF chunk fails to load offline
+      const text = formatOrderInvoiceText(order, settings);
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(settings.storeName || 'OVAII').toUpperCase()}-Invoice-${order.orderNumber}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
 }
 

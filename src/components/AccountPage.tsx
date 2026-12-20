@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   Bell,
   ChevronDown,
+  Download,
   ExternalLink,
   Heart,
   LayoutDashboard,
@@ -23,6 +24,7 @@ import {
   getOrderStatusBadgeClass,
   normalizeOrderStatus,
 } from '../utils/layout';
+import { downloadOrderInvoiceFile } from '../utils/notifications';
 import type {
   Colourway,
   CustomerAddress,
@@ -1167,14 +1169,22 @@ export function AccountPage({
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => downloadOrderInvoiceFile(invoiceOrder, settings)}
+                className="h-9 px-4 bg-[#018849] hover:bg-[#006d3a] text-white text-xs font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download PDF
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}
                 className="h-9 px-4 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5"
               >
                 <Printer className="w-3.5 h-3.5" />
-                Print / Save PDF
+                Print
               </button>
               <button
                 type="button"
