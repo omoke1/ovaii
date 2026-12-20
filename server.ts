@@ -50,9 +50,11 @@ import type {
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
   MarketingCampaign,
+  NewsletterSubscriber,
   OrderRecord,
   Product,
   ReturnRequest,
@@ -176,6 +178,7 @@ async function startServer(): Promise<void> {
         blogCategories: state.blogCategories,
         topUtilityBar: state.topUtilityBar,
         footerConfig: state.footerConfig,
+        exitPopupConfig: state.exitPopupConfig,
         storePages: state.storePages,
         couriers: state.couriers,
         settings: state.settings,
@@ -1359,6 +1362,7 @@ async function startServer(): Promise<void> {
       })),
       customers: state.customers.map(sanitizeCustomerForApi),
       emailTemplates: state.emailTemplates,
+      newsletterSubscribers: state.newsletterSubscribers,
     });
   });
 
@@ -1819,6 +1823,131 @@ async function startServer(): Promise<void> {
       appendActivity(state, 'Updated storefront footer layout', 'cms', req.authUser!.name);
     });
     res.json({ footerConfig: next });
+  });
+
+  // Public Newsletter Subscription
+  app.post('/api/newsletter/subscribe', async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { email?: string; source?: string };
+    const email = (body.email ?? '').trim().toLowerCase();
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const source: NewsletterSubscriber['source'] =
+      body.source === 'exit_popup' ? 'exit_popup' : 'footer';
+
+    try {
+      const result = await mutateStoreState((state) => {
+        const existing = state.newsletterSubscribers.find(
+          (sub) => sub.email.toLowerCase() === email
+        );
+        if (existing) {
+          const wasUnsub = existing.status !== 'Active';
+          existing.status = 'Active';
+          return {
+            subscriber: existing,
+            alreadySubscribed: !wasUnsub,
+            templates: state.emailTemplates,
+            products: state.products,
+            settings: state.settings,
+          };
+        }
+        const subscriber: NewsletterSubscriber = {
+          id: `nl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          email,
+          source,
+          subscribedAt: nowLabel(),
+          status: 'Active',
+        };
+        state.newsletterSubscribers = [subscriber, ...state.newsletterSubscribers];
+        appendActivity(
+          state,
+          `New newsletter subscriber (${source === 'exit_popup' ? 'Exit popup' : 'Footer'}): ${email}`,
+          'marketing',
+          'Storefront'
+        );
+        return {
+          subscriber,
+          alreadySubscribed: false,
+          templates: state.emailTemplates,
+          products: state.products,
+          settings: state.settings,
+        };
+      });
+
+      if (!result.alreadySubscribed && isResendConfigured()) {
+        const baseUrl = getAppBaseUrl(req);
+        try {
+          const rendered = renderTransactionalOrderEmail({
+            templateId: 'welcome',
+            templates: result.templates,
+            settings: result.settings,
+            products: result.products,
+            customerName: email.split('@')[0] || 'there',
+            customerEmail: email,
+            baseUrl,
+          });
+          if (rendered.enabled && rendered.subject) {
+            void sendEmailViaResend({
+              to: email,
+              subject: rendered.subject,
+              html: rendered.html,
+              text: rendered.text,
+              storeName: result.settings.storeName,
+              replyTo: result.settings.storeEmail,
+            }).catch(() => {});
+          }
+        } catch {
+          // Non-blocking welcome email
+        }
+      }
+
+      res.status(result.alreadySubscribed ? 200 : 201).json({
+        ok: true,
+        alreadySubscribed: result.alreadySubscribed,
+        subscriber: result.subscriber,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not save subscription right now.',
+      });
+    }
+  });
+
+  app.put('/api/admin/exit-popup', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const raw = (req.body ?? {}) as Partial<ExitPopupConfig>;
+    const safeUrl = (val?: string): string => {
+      const trimmed = (val ?? '').trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed)) return trimmed;
+      return '';
+    };
+    const next = await mutateStoreState((state) => {
+      const prev = state.exitPopupConfig;
+      const merged: ExitPopupConfig = {
+        ...prev,
+        ...raw,
+        delaySeconds: Math.max(0, Math.min(120, Number(raw.delaySeconds ?? prev.delaySeconds) || 0)),
+        frequencyHours: Math.max(0, Math.min(720, Number(raw.frequencyHours ?? prev.frequencyHours) || 0)),
+        imageUrl: raw.imageUrl !== undefined ? safeUrl(raw.imageUrl) : prev.imageUrl,
+        ctaTarget:
+          (raw.ctaLinkType ?? prev.ctaLinkType) === 'url'
+            ? safeUrl(raw.ctaTarget ?? prev.ctaTarget)
+            : (raw.ctaTarget ?? prev.ctaTarget).trim(),
+      };
+      state.exitPopupConfig = merged;
+      appendActivity(state, 'Updated exit-intent popup settings', 'marketing', req.authUser!.name);
+      return merged;
+    });
+    res.json({ exitPopupConfig: next });
+  });
+
+  app.delete('/api/admin/newsletter/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+    const id = req.params.id;
+    await mutateStoreState((state) => {
+      state.newsletterSubscribers = state.newsletterSubscribers.filter((s) => s.id !== id);
+    });
+    res.json({ ok: true });
   });
 
   // Discounts & Marketing

@@ -6,6 +6,7 @@ import { BagPage } from './components/BagPage';
 import { BlogPage } from './components/BlogPage';
 import { CheckoutPage } from './components/CheckoutPage';
 import { DepartmentView } from './components/DepartmentView';
+import { ExitIntentPopup } from './components/ExitIntentPopup';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
@@ -25,6 +26,7 @@ import {
 import {
   buildCarrierTrackingUrl,
   DEFAULT_BLOG_CATEGORIES,
+  DEFAULT_EXIT_POPUP_CONFIG,
   DEFAULT_FOOTER_CONFIG,
   DEFAULT_TOP_UTILITY_BAR,
   INITIAL_BLOG_POSTS,
@@ -66,10 +68,12 @@ import type {
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FitRange,
   FooterConfig,
   MarketingCampaign,
+  NewsletterSubscriber,
   NotificationDispatch,
   OrderRecord,
   Product,
@@ -218,6 +222,8 @@ export default function App() {
   const [blogCategories, setBlogCategories] = useState<string[]>(DEFAULT_BLOG_CATEGORIES);
   const [topUtilityBar, setTopUtilityBar] = useState<TopUtilityBarConfig>(DEFAULT_TOP_UTILITY_BAR);
   const [footerConfig, setFooterConfig] = useState<FooterConfig>(DEFAULT_FOOTER_CONFIG);
+  const [exitPopupConfig, setExitPopupConfig] = useState<ExitPopupConfig>(DEFAULT_EXIT_POPUP_CONFIG);
+  const [newsletterSubscribers, setNewsletterSubscribers] = useState<NewsletterSubscriber[]>([]);
   const [storePages, setStorePages] = useState<StorePageRecord[]>(INITIAL_STORE_PAGES);
   const [couriers, setCouriers] = useState<CourierPartner[]>(INITIAL_COURIERS);
 
@@ -283,6 +289,7 @@ export default function App() {
         setBlogCategories(data.blogCategories);
         setTopUtilityBar(data.topUtilityBar);
         setFooterConfig(data.footerConfig);
+        if (data.exitPopupConfig) setExitPopupConfig(data.exitPopupConfig);
         setStorePages(data.storePages);
         setCouriers(data.couriers);
         setSettings(data.settings);
@@ -400,6 +407,7 @@ export default function App() {
     setTeam(data.team);
     setUsers(data.customers);
     setEmailTemplates(data.emailTemplates);
+    setNewsletterSubscribers(data.newsletterSubscribers ?? []);
   }, []);
 
   const navigate = useCallback(
@@ -1201,6 +1209,14 @@ export default function App() {
     },
     [showToast]
   );
+  const handleSaveExitPopupConfig = useCallback(async (next: ExitPopupConfig) => {
+    const res = await api.saveExitPopupConfig(next);
+    setExitPopupConfig(res.exitPopupConfig);
+  }, []);
+  const handleDeleteNewsletterSubscriber = useCallback(async (id: string) => {
+    await api.deleteNewsletterSubscriber(id);
+    setNewsletterSubscribers((prev) => prev.filter((s) => s.id !== id));
+  }, []);
   const handleAddStorePage = useCallback(
     (page: StorePageRecord) => {
       setStorePages((prev) => [...prev, page]);
@@ -1781,6 +1797,10 @@ export default function App() {
               emailTemplates={emailTemplates}
               onUpdateEmailTemplate={handleUpdateEmailTemplate}
               onResetEmailTemplate={handleResetEmailTemplate}
+              exitPopupConfig={exitPopupConfig}
+              newsletterSubscribers={newsletterSubscribers}
+              onSaveExitPopupConfig={handleSaveExitPopupConfig}
+              onDeleteNewsletterSubscriber={handleDeleteNewsletterSubscriber}
             />
           ) : (
             <AdminAuthGate
@@ -1881,8 +1901,17 @@ export default function App() {
           settings={settings}
           onNavigate={(next) => navigate(next)}
           onOpenCmsLink={handleOpenCmsLink}
+          onNewsletterSubscribed={() => showToast('Thanks for joining the OVAII newsletter!')}
         />
       )}
+
+      <ExitIntentPopup
+        config={exitPopupConfig}
+        route={route}
+        onNavigate={(next) => navigate(next)}
+        onOpenCmsLink={handleOpenCmsLink}
+        onSubscribed={() => showToast('Thanks for joining the OVAII newsletter!')}
+      />
 
       {toast && (
         <div

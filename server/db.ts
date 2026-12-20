@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { PRODUCTS } from '../src/data/catalog.ts';
 import {
   DEFAULT_BLOG_CATEGORIES,
+  DEFAULT_EXIT_POPUP_CONFIG,
   DEFAULT_FOOTER_CONFIG,
   DEFAULT_TOP_UTILITY_BAR,
   INITIAL_BLOG_POSTS,
@@ -31,9 +32,11 @@ import type {
   DiscountCode,
   EmailBroadcast,
   EmailTemplateRecord,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
   MarketingCampaign,
+  NewsletterSubscriber,
   NotificationDispatch,
   OrderRecord,
   Product,
@@ -81,6 +84,8 @@ export interface StoreDatabaseState {
   blogCategories: string[];
   topUtilityBar: TopUtilityBarConfig;
   footerConfig: FooterConfig;
+  exitPopupConfig: ExitPopupConfig;
+  newsletterSubscribers: NewsletterSubscriber[];
   storePages: StorePageRecord[];
   emailTemplates: EmailTemplateRecord[];
   settings: StoreSettings;
@@ -125,6 +130,8 @@ export function createCleanInitialState(): StoreDatabaseState {
     blogCategories: [...DEFAULT_BLOG_CATEGORIES],
     topUtilityBar: structuredClone(DEFAULT_TOP_UTILITY_BAR),
     footerConfig: structuredClone(DEFAULT_FOOTER_CONFIG),
+    exitPopupConfig: structuredClone(DEFAULT_EXIT_POPUP_CONFIG),
+    newsletterSubscribers: [],
     storePages: structuredClone(INITIAL_STORE_PAGES),
     emailTemplates: structuredClone(INITIAL_EMAIL_TEMPLATES),
     settings: structuredClone(DEFAULT_STORE_SETTINGS),
@@ -194,6 +201,21 @@ function readLocalState(): StoreDatabaseState {
     return {
       ...clean,
       ...parsed,
+      footerConfig: {
+        ...clean.footerConfig,
+        ...(parsed.footerConfig ?? {}),
+        newsletter: {
+          ...clean.footerConfig.newsletter!,
+          ...(parsed.footerConfig?.newsletter ?? {}),
+        },
+      },
+      exitPopupConfig: {
+        ...clean.exitPopupConfig,
+        ...(parsed.exitPopupConfig ?? {}),
+      },
+      newsletterSubscribers: Array.isArray(parsed.newsletterSubscribers)
+        ? parsed.newsletterSubscribers
+        : [],
       settings: {
         ...clean.settings,
         ...(parsed.settings ?? {}),
@@ -322,8 +344,24 @@ async function readSupabaseState(): Promise<StoreDatabaseState> {
       settings: (cfgMap.get('settings') as StoreSettings | undefined) ?? clean.settings,
       topUtilityBar:
         (cfgMap.get('topUtilityBar') as TopUtilityBarConfig | undefined) ?? clean.topUtilityBar,
-      footerConfig:
-        (cfgMap.get('footerConfig') as FooterConfig | undefined) ?? clean.footerConfig,
+      footerConfig: (() => {
+        const stored = cfgMap.get('footerConfig') as FooterConfig | undefined;
+        if (!stored) return clean.footerConfig;
+        return {
+          ...clean.footerConfig,
+          ...stored,
+          newsletter: {
+            ...clean.footerConfig.newsletter!,
+            ...(stored.newsletter ?? {}),
+          },
+        };
+      })(),
+      exitPopupConfig: {
+        ...clean.exitPopupConfig,
+        ...((cfgMap.get('exitPopupConfig') as Partial<ExitPopupConfig> | undefined) ?? {}),
+      },
+      newsletterSubscribers:
+        (cfgMap.get('newsletterSubscribers') as NewsletterSubscriber[] | undefined) ?? [],
       featuredBrands:
         (cfgMap.get('featuredBrands') as FeaturedBrandItem[] | undefined) ?? clean.featuredBrands,
       blogCategories:
@@ -424,6 +462,8 @@ async function writeSupabaseState(state: StoreDatabaseState): Promise<void> {
     { key: 'settings', data: state.settings, updated_at: now },
     { key: 'topUtilityBar', data: state.topUtilityBar, updated_at: now },
     { key: 'footerConfig', data: state.footerConfig, updated_at: now },
+    { key: 'exitPopupConfig', data: state.exitPopupConfig, updated_at: now },
+    { key: 'newsletterSubscribers', data: state.newsletterSubscribers, updated_at: now },
     { key: 'featuredBrands', data: state.featuredBrands, updated_at: now },
     { key: 'blogCategories', data: state.blogCategories, updated_at: now },
     { key: 'abandonedCarts', data: state.abandonedCarts, updated_at: now },

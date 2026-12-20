@@ -65,6 +65,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   hideFooterInAdmin: true,
   hideHeaderInAccount: true,
   hideFooterInAccount: true,
+  stickyMobileAccountHeader: true,
   pageWidths: {
     header: 'contained',
     home: 'full',

@@ -77,9 +77,11 @@ import type {
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
   MarketingCampaign,
+  NewsletterSubscriber,
   NotificationDispatch,
   OrderRecord,
   Product,
@@ -94,6 +96,7 @@ import type {
 import {
   buildCarrierTrackingUrl,
   DEFAULT_BLOG_CATEGORIES,
+  DEFAULT_EXIT_POPUP_CONFIG,
   DEFAULT_FOOTER_CONFIG,
   DEFAULT_TOP_UTILITY_BAR,
   INITIAL_BLOG_POSTS,
@@ -108,6 +111,7 @@ import { AdminBlogCms } from './admin/AdminBlogCms';
 import { AdminBrandsCms } from './admin/AdminBrandsCms';
 import { AdminCouriersPanel } from './admin/AdminCouriersPanel';
 import { AdminEmailTemplatesEditor } from './admin/AdminEmailTemplatesEditor';
+import { AdminExitPopupNewsletter } from './admin/AdminExitPopupNewsletter';
 import { AdminPagesFooterCms } from './admin/AdminPagesFooterCms';
 import { AdminSettingsPage, AdminTeamPage } from './admin/AdminSettingsAndTeam';
 import { ConfirmDialog, IMAGE_PRESETS, PaginationBar } from './admin/AdminShared';
@@ -199,6 +203,10 @@ interface AdminDashboardProps {
     htmlBody: string;
     orderNumber?: string;
   }) => void;
+  exitPopupConfig?: ExitPopupConfig;
+  newsletterSubscribers?: NewsletterSubscriber[];
+  onSaveExitPopupConfig?: (next: ExitPopupConfig) => Promise<void>;
+  onDeleteNewsletterSubscriber?: (id: string) => Promise<void>;
 }
 
 const SIDEBAR_GROUPS: Array<{
@@ -235,7 +243,7 @@ const SIDEBAR_GROUPS: Array<{
   },
 ];
 
-type MarketingTab = 'discounts' | 'campaigns' | 'email' | 'abandoned' | 'ads';
+type MarketingTab = 'discounts' | 'campaigns' | 'email' | 'abandoned' | 'ads' | 'exit_popup';
 type SalesChartPeriod = 'daily' | 'weekly' | 'monthly';
 
 export function AdminDashboard({
@@ -316,6 +324,10 @@ export function AdminDashboard({
   onUpdateEmailTemplate = () => {},
   onResetEmailTemplate = () => {},
   onSendTestEmail = () => {},
+  exitPopupConfig = DEFAULT_EXIT_POPUP_CONFIG,
+  newsletterSubscribers = [],
+  onSaveExitPopupConfig = async () => {},
+  onDeleteNewsletterSubscriber = async () => {},
 }: AdminDashboardProps) {
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -2571,6 +2583,7 @@ export function AdminDashboard({
                       { id: 'email', label: 'C. Email campaigns' },
                       { id: 'abandoned', label: 'D. Abandoned carts' },
                       { id: 'ads', label: 'E. Ad tracking' },
+                      { id: 'exit_popup', label: 'F. Exit popup & newsletter' },
                     ] as const
                   ).map((t) => (
                     <button
@@ -3099,6 +3112,16 @@ export function AdminDashboard({
                       </button>
                     </div>
                   </div>
+                )}
+
+                {mktTab === 'exit_popup' && (
+                  <AdminExitPopupNewsletter
+                    config={exitPopupConfig}
+                    subscribers={newsletterSubscribers}
+                    onSaveConfig={onSaveExitPopupConfig}
+                    onDeleteSubscriber={onDeleteNewsletterSubscriber}
+                    flashSaved={flashSaved}
+                  />
                 )}
               </div>
             )}

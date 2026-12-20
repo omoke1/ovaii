@@ -351,6 +351,7 @@ export interface StoreSettings {
   hideFooterInAdmin?: boolean;
   hideHeaderInAccount?: boolean;
   hideFooterInAccount?: boolean;
+  stickyMobileAccountHeader?: boolean;
   pageWidths: Record<PageWidthKey, PageWidthMode>;
 }
 
@@ -483,11 +484,52 @@ export interface FooterColumn {
   links: FooterLinkItem[];
 }
 
+export interface FooterNewsletterConfig {
+  enabled: boolean;
+  eyebrow: string;
+  heading: string;
+  subtext: string;
+  placeholder: string;
+  buttonLabel: string;
+  successMessage: string;
+  privacyNote: string;
+}
+
 export interface FooterConfig {
   columns: FooterColumn[];
   brandBlurb: string;
   copyrightText: string;
   bottomLinks: FooterLinkItem[];
+  newsletter?: FooterNewsletterConfig;
+}
+
+export interface NewsletterSubscriber {
+  id: string;
+  email: string;
+  source: 'footer' | 'exit_popup';
+  subscribedAt: string;
+  status: 'Active' | 'Unsubscribed';
+}
+
+export interface ExitPopupConfig {
+  enabled: boolean;
+  mode: 'newsletter' | 'sale' | 'bonus' | 'announcement';
+  eyebrow: string;
+  headline: string;
+  bodyText: string;
+  promoCode: string;
+  showEmailInput: boolean;
+  emailPlaceholder: string;
+  ctaLabel: string;
+  ctaLinkType: CmsLinkType;
+  ctaTarget: string;
+  dismissLabel: string;
+  imageUrl?: string;
+  delaySeconds: number;
+  frequencyHours: number;
+  enableMobileTrigger: boolean;
+  hideForSubscribed: boolean;
+  accentColor: string;
 }
 
 export interface StorePageRecord {

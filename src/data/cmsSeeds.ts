@@ -1,8 +1,10 @@
 import type {
   BlogPost,
   CourierPartner,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
+  FooterNewsletterConfig,
   StorePageRecord,
   TopUtilityBarConfig,
 } from '../types';
@@ -213,6 +215,49 @@ export const DEFAULT_FOOTER_CONFIG: FooterConfig = {
     { id: 'fb-faq', label: 'FAQs', linkType: 'page', target: 'faq' },
     { id: 'fb-blog', label: 'Blog', linkType: 'blog', target: '' },
   ],
+  newsletter: {
+    enabled: true,
+    eyebrow: 'Join the List',
+    heading: 'First look at new drops & private sales',
+    subtext: 'Subscribe for weekly edits, London & global releases, and subscriber-only offers.',
+    placeholder: 'Enter your email address',
+    buttonLabel: 'Subscribe',
+    successMessage: 'You’re in. Watch your inbox for new arrivals and exclusive offers.',
+    privacyNote: 'Unsubscribe anytime. No spam.',
+  },
+};
+
+export const DEFAULT_FOOTER_NEWSLETTER: FooterNewsletterConfig = {
+  enabled: true,
+  eyebrow: 'Join the List',
+  heading: 'First look at new drops & private sales',
+  subtext: 'Subscribe for weekly edits, London & global releases, and subscriber-only offers.',
+  placeholder: 'Enter your email address',
+  buttonLabel: 'Subscribe',
+  successMessage: 'You’re in. Watch your inbox for new arrivals and exclusive offers.',
+  privacyNote: 'Unsubscribe anytime. No spam.',
+};
+
+export const DEFAULT_EXIT_POPUP_CONFIG: ExitPopupConfig = {
+  enabled: true,
+  mode: 'newsletter',
+  eyebrow: 'Before you go',
+  headline: 'Unlock 15% off your first order',
+  bodyText:
+    'Join the OVAII newsletter for early access to seasonal drops, private sales, and subscriber-only bonuses.',
+  promoCode: 'OVAII15',
+  showEmailInput: true,
+  emailPlaceholder: 'Enter your email address',
+  ctaLabel: 'Join & Claim 15% Off',
+  ctaLinkType: 'route',
+  ctaTarget: 'sale',
+  dismissLabel: 'No thanks, continue browsing',
+  imageUrl: EDITORIAL_IMAGES.womenHero,
+  delaySeconds: 4,
+  frequencyHours: 24,
+  enableMobileTrigger: true,
+  hideForSubscribed: true,
+  accentColor: '#018849',
 };
 
 export const INITIAL_STORE_PAGES: StorePageRecord[] = [

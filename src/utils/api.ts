@@ -15,9 +15,11 @@ import type {
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
+  ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
   MarketingCampaign,
+  NewsletterSubscriber,
   NotificationDispatch,
   OrderRecord,
   Product,
@@ -53,6 +55,7 @@ export interface BootstrapResponse {
   blogCategories: string[];
   topUtilityBar: TopUtilityBarConfig;
   footerConfig: FooterConfig;
+  exitPopupConfig: ExitPopupConfig;
   storePages: StorePageRecord[];
   couriers: CourierPartner[];
   settings: StoreSettings;
@@ -80,6 +83,7 @@ export interface AdminBootstrapResponse {
   team: TeamMember[];
   customers: CustomerUser[];
   emailTemplates: EmailTemplateRecord[];
+  newsletterSubscribers: NewsletterSubscriber[];
 }
 
 export interface CustomerAccountPayload {
@@ -652,6 +656,25 @@ export const api = {
     }>('/api/admin/emails/send', {
       method: 'POST',
       body: payload,
+      auth: 'admin',
+    }),
+
+  subscribeNewsletter: (payload: { email: string; source: 'footer' | 'exit_popup' }) =>
+    apiRequest<{ ok: boolean; alreadySubscribed: boolean; subscriber: NewsletterSubscriber }>(
+      '/api/newsletter/subscribe',
+      { method: 'POST', body: payload }
+    ),
+
+  saveExitPopupConfig: (config: ExitPopupConfig) =>
+    apiRequest<{ exitPopupConfig: ExitPopupConfig }>('/api/admin/exit-popup', {
+      method: 'PUT',
+      body: config,
+      auth: 'admin',
+    }),
+
+  deleteNewsletterSubscriber: (id: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/newsletter/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
       auth: 'admin',
     }),
 

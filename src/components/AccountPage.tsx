@@ -229,46 +229,56 @@ export function AccountPage({
     setTab('returns');
   };
 
+  const isMobileHeaderSticky = settings.stickyMobileAccountHeader ?? true;
+  const hasStorefrontHeader = !(settings.hideHeaderInAccount ?? true);
+
   return (
     <div
       className={`bg-[#f4f4f4] ${
         (settings.hideHeaderInAccount ?? true) && (settings.hideFooterInAccount ?? true)
           ? 'min-h-screen'
           : 'min-h-[78vh]'
-      } py-8 sm:py-10`}
+      } ${isMobileHeaderSticky ? 'pb-8 lg:py-10' : 'py-8 sm:py-10'}`}
     >
-      <div className={`${widthClass}`}>
-        <div className="flex flex-col lg:flex-row gap-6 items-start">
-          {/* Mobile Top Bar with Hamburger Menu */}
-          <div className="lg:hidden w-full bg-white border border-neutral-200 px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileNavOpen(true)}
-                aria-label="Open account menu"
-                aria-expanded={mobileNavOpen}
-                className="w-10 h-10 -ml-1 flex items-center justify-center border border-neutral-200 text-neutral-950 hover:bg-neutral-100 shrink-0"
-              >
-                <Menu className="w-5 h-5 stroke-[2]" />
-              </button>
-              <div className="min-w-0">
-                <p className="text-xl font-extrabold tracking-[-0.07em] leading-none text-neutral-950">
-                  OVAII
-                </p>
-                <p className="text-[11px] text-neutral-500 mt-0.5 truncate">
-                  {navItems.find((n) => n.id === tab)?.label ?? 'Account'} · {firstName}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('bag')}
-              className="h-9 px-3 bg-neutral-950 text-white text-[11px] font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 shrink-0"
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span>({bagCount})</span>
-            </button>
+      {/* Mobile Top Bar with Hamburger Menu */}
+      <div
+        className={`lg:hidden w-full bg-white border-b border-neutral-200 px-4 py-3 flex items-center justify-between gap-3 ${
+          isMobileHeaderSticky
+            ? `sticky ${hasStorefrontHeader ? 'top-14 sm:top-[60px]' : 'top-0'} z-30 shadow-[0_2px_10px_rgba(0,0,0,0.06)]`
+            : 'mx-auto mb-5 border-t max-w-[calc(100%-2rem)] border-x'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open account menu"
+            aria-expanded={mobileNavOpen}
+            className="w-10 h-10 -ml-1 flex items-center justify-center border border-neutral-200 text-neutral-950 hover:bg-neutral-100 shrink-0"
+          >
+            <Menu className="w-5 h-5 stroke-[2]" />
+          </button>
+          <div className="min-w-0">
+            <p className="text-xl font-extrabold tracking-[-0.07em] leading-none text-neutral-950">
+              OVAII
+            </p>
+            <p className="text-[11px] text-neutral-500 mt-0.5 truncate">
+              {navItems.find((n) => n.id === tab)?.label ?? 'Account'} · {firstName}
+            </p>
           </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('bag')}
+          className="h-9 px-3 bg-neutral-950 text-white text-[11px] font-extrabold uppercase tracking-[0.05em] inline-flex items-center gap-1.5 shrink-0"
+        >
+          <ShoppingBag className="w-3.5 h-3.5" />
+          <span>({bagCount})</span>
+        </button>
+      </div>
+
+      <div className={`${widthClass} ${isMobileHeaderSticky ? 'pt-5 lg:pt-0' : ''}`}>
+        <div className="flex flex-col lg:flex-row gap-6 items-start">
 
           {/* Mobile Slide-Out Account Drawer */}
           {mobileNavOpen && (

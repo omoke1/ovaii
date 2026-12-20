@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { Eye, FileEdit, LayoutTemplate, Plus, Trash2, X } from 'lucide-react';
+import { DEFAULT_FOOTER_NEWSLETTER } from '../../data/cmsSeeds';
 import type {
   CmsLinkType,
   FooterConfig,
   FooterLinkItem,
+  FooterNewsletterConfig,
   StorePageRecord,
   TopBarUtilityLink,
   TopUtilityBarConfig,
@@ -658,6 +660,115 @@ export function AdminPagesFooterCms({
               </label>
             </div>
           </section>
+
+          {(() => {
+            const nl: FooterNewsletterConfig = {
+              ...DEFAULT_FOOTER_NEWSLETTER,
+              ...(footerConfig.newsletter ?? {}),
+            };
+            const updateNl = (patch: Partial<FooterNewsletterConfig>) => {
+              onUpdateFooterConfig({
+                ...footerConfig,
+                newsletter: { ...nl, ...patch },
+              });
+            };
+            return (
+              <section className="bg-white border border-neutral-200 p-5 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                      Footer Newsletter Signup Band
+                    </h3>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Control the newsletter input box shown across the top of the storefront footer.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-2 font-bold text-neutral-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={nl.enabled}
+                      onChange={(e) => {
+                        updateNl({ enabled: e.target.checked });
+                        flashSaved(
+                          e.target.checked
+                            ? 'Footer newsletter enabled'
+                            : 'Footer newsletter hidden'
+                        );
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    {nl.enabled ? 'Visible' : 'Hidden'}
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Eyebrow Label</span>
+                    <input
+                      type="text"
+                      value={nl.eyebrow}
+                      onChange={(e) => updateNl({ eyebrow: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Heading</span>
+                    <input
+                      type="text"
+                      value={nl.heading}
+                      onChange={(e) => updateNl({ heading: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block md:col-span-2">
+                    <span className="font-bold text-neutral-700">Subtext</span>
+                    <input
+                      type="text"
+                      value={nl.subtext}
+                      onChange={(e) => updateNl({ subtext: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Input Placeholder</span>
+                    <input
+                      type="text"
+                      value={nl.placeholder}
+                      onChange={(e) => updateNl({ placeholder: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Button Label</span>
+                    <input
+                      type="text"
+                      value={nl.buttonLabel}
+                      onChange={(e) => updateNl({ buttonLabel: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Success Message</span>
+                    <input
+                      type="text"
+                      value={nl.successMessage}
+                      onChange={(e) => updateNl({ successMessage: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold text-neutral-700">Small Privacy Note</span>
+                    <input
+                      type="text"
+                      value={nl.privacyNote}
+                      onChange={(e) => updateNl({ privacyNote: e.target.value })}
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300"
+                    />
+                  </label>
+                </div>
+              </section>
+            );
+          })()}
         </div>
       )}
 

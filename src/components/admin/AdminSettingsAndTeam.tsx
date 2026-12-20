@@ -568,6 +568,22 @@ export function AdminSettingsPage({
               />
               Hide storefront footer on User Dashboard
             </label>
+            <label className="flex items-center gap-2.5 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.stickyMobileAccountHeader ?? true}
+                onChange={(e) => {
+                  onUpdateSettings({ stickyMobileAccountHeader: e.target.checked });
+                  flashSaved(
+                    e.target.checked
+                      ? 'Mobile User Dashboard header set to sticky'
+                      : 'Mobile User Dashboard header set to scroll normally'
+                  );
+                }}
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Keep User Dashboard header sticky while scrolling on mobile
+            </label>
           </section>
 
           <section className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4">
