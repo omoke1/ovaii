@@ -50,6 +50,8 @@ import type {
 
 export interface StoredCustomerAccount extends CustomerUser {
   passwordHash?: string;
+  tokenVersion?: number;
+  emailVerified?: boolean;
   city?: string;
   postalCode?: string;
   preferredSize?: string;
@@ -61,10 +63,12 @@ export interface StoredCustomerAccount extends CustomerUser {
 
 export interface StoredTeamAccount extends TeamMember {
   passwordHash?: string;
+  tokenVersion?: number;
 }
 
 export interface StoreDatabaseState {
   adminOwnerPasswordHash: string | null;
+  processedWebhookIds?: string[];
   products: Product[];
   orders: OrderRecord[];
   customers: StoredCustomerAccount[];
@@ -249,10 +253,15 @@ function readLocalState(): StoreDatabaseState {
 }
 
 function writeLocalState(state: StoreDatabaseState): void {
-  fs.mkdirSync(LOCAL_STORE_DIR, { recursive: true });
+  fs.mkdirSync(LOCAL_STORE_DIR, { recursive: true, mode: 0o700 });
   const tempPath = `${LOCAL_STORE_PATH}.tmp`;
-  fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), 'utf8');
+  fs.writeFileSync(tempPath, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tempPath, LOCAL_STORE_PATH);
+  try {
+    fs.chmodSync(LOCAL_STORE_PATH, 0o600);
+  } catch {
+    // Ignore on filesystems that do not support POSIX chmod
+  }
 }
 
 async function readSupabaseState(): Promise<StoreDatabaseState> {
@@ -719,9 +728,13 @@ export async function mutateStoreState<T>(
         lastSupabaseError = null;
       } catch (err) {
         const msg = formatDbError(err);
-        supabaseSchemaReady = false;
         lastSupabaseError = msg;
-        console.warn('[supabase] Write failed (using local store fallback):', msg);
+        if (process.env.NODE_ENV === 'production') {
+          console.error('[supabase] Write failed in production:', msg);
+          throw new Error('Database write failed.');
+        }
+        supabaseSchemaReady = false;
+        console.warn('[supabase] Write failed (using local store fallback in dev):', msg);
         writeLocalState(state);
       }
     } else {

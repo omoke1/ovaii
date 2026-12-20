@@ -163,3 +163,18 @@ create table if not exists public.activity_log (
   data jsonb not null,
   created_at timestamptz not null default now()
 );
+
+-- Enable Row-Level Security (RLS) on every public table and deny direct browser/anon access.
+-- All reads/writes must go through the Express backend using SUPABASE_SERVICE_ROLE_KEY.
+do $$
+declare
+  tbl text;
+begin
+  for tbl in
+    select tablename from pg_tables where schemaname = 'public'
+  loop
+    execute format('alter table public.%I enable row level security;', tbl);
+    execute format('revoke all on table public.%I from anon, authenticated;', tbl);
+  end loop;
+end $$;
+

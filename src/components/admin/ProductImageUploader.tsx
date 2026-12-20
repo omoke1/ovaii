@@ -65,7 +65,13 @@ export function ProductImageUploader({
   };
 
   const handleFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+    const rawFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    if (rawFiles.length === 0) return;
+    const files = rawFiles.filter((f) => f.size <= MAX_IMAGE_BYTES);
+    if (files.length < rawFiles.length) {
+      showFeedback('Some images exceeded the 2MB limit and were skipped');
+    }
     if (files.length === 0) return;
     try {
       const urls = await Promise.all(files.map(readFileAsDataUrl));

@@ -259,6 +259,7 @@ export interface DiscountCode {
   expiresAt: string;
   appliesTo?: string;
   active: boolean;
+  isPublic?: boolean;
 }
 
 export interface MarketingCampaign {

@@ -201,6 +201,8 @@ export default function App() {
   // Infrastructure status
   const [dbEngine, setDbEngine] = useState<'supabase' | 'local-store'>('local-store');
   const [resendConfigured, setResendConfigured] = useState<boolean>(false);
+  const [stripeConfigured, setStripeConfigured] = useState<boolean>(false);
+  const [stripeMode, setStripeMode] = useState<'test' | 'live' | 'unconfigured'>('unconfigured');
 
   // Guest browser preferences
   const [bag, setBag] = useState<CartItem[]>(() => loadGuestJson<CartItem[]>(GUEST_KEYS.bag, []));
@@ -281,6 +283,8 @@ export default function App() {
         if (!active) return;
         setDbEngine(data.dbEngine);
         setResendConfigured(data.resendConfigured);
+        setStripeConfigured(Boolean(data.stripeConfigured));
+        setStripeMode(data.stripeMode ?? 'unconfigured');
         setProducts(data.products);
         setCollections(data.collections);
         setCategories(data.categories);
@@ -395,6 +399,8 @@ export default function App() {
     const data = await api.getAdminBootstrap();
     setDbEngine(data.dbEngine);
     setResendConfigured(data.resendConfigured);
+    setStripeConfigured(Boolean(data.stripeConfigured));
+    setStripeMode(data.stripeMode ?? 'unconfigured');
     setOrders(data.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
     setReturns(data.returns);
     setDispatches(data.dispatches);
@@ -647,7 +653,7 @@ export default function App() {
   );
 
   const handlePlaceOrder = useCallback(
-    (order: OrderRecord, emailDelivery: EmailDeliveryResult) => {
+    (order: OrderRecord, _emailDelivery: EmailDeliveryResult) => {
       setOrders((prev) => [order, ...prev]);
       setProducts((prev) =>
         prev.map((prod) => {
@@ -685,11 +691,32 @@ export default function App() {
           })
           .catch(() => {});
       }
-      showToast(
-        emailDelivery.sent
-          ? `Order #${order.orderNumber} confirmed — receipt sent via Resend`
-          : `Order #${order.orderNumber} confirmed`
-      );
+      showToast(`Order #${order.orderNumber} confirmed`);
+    },
+    [isSignedIn, showToast]
+  );
+
+  const handleStripeConfirmed = useCallback(
+    (order: OrderRecord) => {
+      setBag([]);
+      setPromoApplied(false);
+      setAppliedPromo(null);
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.orderNumber === order.orderNumber);
+        return exists
+          ? prev.map((o) => (o.orderNumber === order.orderNumber ? order : o))
+          : [order, ...prev];
+      });
+      if (isSignedIn) {
+        api
+          .getCustomerMe()
+          .then((payload) => {
+            setOrders(payload.orders);
+            setNotifications(payload.notifications);
+          })
+          .catch(() => {});
+      }
+      showToast(`Payment confirmed for order #${order.orderNumber}`);
     },
     [isSignedIn, showToast]
   );
@@ -1634,7 +1661,10 @@ export default function App() {
             appliedPromo={appliedPromo}
             appliedPromoCode={appliedPromo?.code}
             customerProfile={isSignedIn ? profile : undefined}
+            stripeConfigured={stripeConfigured}
+            stripeMode={stripeMode}
             onPlaceOrder={handlePlaceOrder}
+            onStripeConfirmed={handleStripeConfirmed}
             onNavigate={(next) => navigate(next)}
           />
         ) : route === 'saved' ? (

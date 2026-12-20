@@ -168,6 +168,7 @@ export function ProductVideoPlayer({
         <iframe
           src={parsed.embedUrl}
           title={`${title} video preview`}
+          sandbox="allow-scripts allow-same-origin allow-presentation"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           allowFullScreen
           className="w-full h-full border-0"

@@ -6,6 +6,10 @@ const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSigningSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 32) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_SECRET (at least 32 characters) must be configured in production.');
+  }
   return configured && configured.length >= 16 ? configured : RUNTIME_FALLBACK_SECRET;
 }
 
@@ -63,18 +67,30 @@ export function hashOtpCode(email: string, code: string): string {
     .digest('hex');
 }
 
+export function maskEmailForLog(email: string): string {
+  const clean = (email || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return '[redacted]';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
 export interface AuthTokenPayload {
   kind: 'admin' | 'customer';
   sub: string;
   email: string;
   name: string;
   role?: TeamRole;
+  ver?: number;
   exp: number;
 }
 
 export function signAuthToken(payload: Omit<AuthTokenPayload, 'exp'>, ttlHours = 24): string {
   const fullPayload: AuthTokenPayload = {
     ...payload,
+    ver: payload.ver ?? 0,
     exp: Date.now() + ttlHours * 60 * 60 * 1000,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
@@ -107,6 +123,7 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
       return null;
     }
     if (parsed.kind !== 'admin' && parsed.kind !== 'customer') return null;
+    if (typeof parsed.sub !== 'string' || !parsed.sub) return null;
     return parsed;
   } catch {
     return null;
@@ -124,44 +141,90 @@ export interface AuthenticatedRequest extends Request {
   authUser?: AuthTokenPayload;
 }
 
-export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Admin authentication required.' });
-    return;
-  }
-  const payload = verifyAuthToken(token);
-  if (!payload || payload.kind !== 'admin') {
-    res.status(403).json({ error: 'Valid staff token required.' });
-    return;
-  }
-  req.authUser = payload;
-  next();
+export type AdminSubjectLookup = (
+  sub: string
+) => Promise<{ role: TeamRole; status: string; tokenVersion?: number } | null>;
+
+export type CustomerSubjectLookup = (
+  sub: string
+) => Promise<{ status: string; tokenVersion?: number } | null>;
+
+export function createRequireAdminRole(lookup: AdminSubjectLookup, allowedRoles: TeamRole[]) {
+  return async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Admin authentication required.' });
+      return;
+    }
+    const payload = verifyAuthToken(token);
+    if (!payload || payload.kind !== 'admin') {
+      res.status(403).json({ error: 'Valid staff token required.' });
+      return;
+    }
+    try {
+      const liveMember = await lookup(payload.sub);
+      if (!liveMember || liveMember.status === 'Suspended') {
+        res.status(403).json({ error: 'This staff account is inactive or suspended.' });
+        return;
+      }
+      if ((liveMember.tokenVersion ?? 0) !== (payload.ver ?? 0)) {
+        res.status(401).json({ error: 'Session expired. Please sign in again.' });
+        return;
+      }
+      if (!allowedRoles.includes(liveMember.role)) {
+        res.status(403).json({ error: 'Insufficient role permissions for this action.' });
+        return;
+      }
+      req.authUser = { ...payload, role: liveMember.role };
+      next();
+    } catch {
+      res.status(500).json({ error: 'Unable to verify staff permissions.' });
+    }
+  };
 }
 
-export function requireCustomer(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-): void {
-  const token = extractBearerToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Please sign in to your customer account.' });
-    return;
-  }
-  const payload = verifyAuthToken(token);
-  if (!payload || payload.kind !== 'customer') {
-    res.status(403).json({ error: 'Valid customer token required.' });
-    return;
-  }
-  req.authUser = payload;
-  next();
+export function createRequireCustomer(lookup: CustomerSubjectLookup) {
+  return async (
+    req: AuthenticatedRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Please sign in to your customer account.' });
+      return;
+    }
+    const payload = verifyAuthToken(token);
+    if (!payload || payload.kind !== 'customer') {
+      res.status(403).json({ error: 'Valid customer token required.' });
+      return;
+    }
+    try {
+      const liveCustomer = await lookup(payload.sub);
+      if (!liveCustomer || liveCustomer.status === 'Suspended') {
+        res.status(403).json({ error: 'This customer account is inactive or suspended.' });
+        return;
+      }
+      if ((liveCustomer.tokenVersion ?? 0) !== (payload.ver ?? 0)) {
+        res.status(401).json({ error: 'Session expired. Please sign in again.' });
+        return;
+      }
+      req.authUser = payload;
+      next();
+    } catch {
+      res.status(500).json({ error: 'Unable to verify customer session.' });
+    }
+  };
 }
 
 export function sanitizeExternalUrl(rawUrl: string | undefined): string | undefined {
   const clean = (rawUrl || '').trim();
   if (!clean) return undefined;
-  if (clean.startsWith('/')) return clean;
+  if (clean.startsWith('/') && !clean.startsWith('//')) return clean;
   try {
     const parsed = new URL(clean);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

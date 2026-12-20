@@ -56,11 +56,12 @@ export function TrackOrderPage({
 
   const performLookup = async (num: string, mail?: string) => {
     const cleanNum = num.trim().replace(/^#/, '');
-    if (!cleanNum) return;
+    const cleanMail = (mail ?? '').trim().toLowerCase();
+    if (!cleanNum || !cleanMail) return;
 
     setLoading(true);
     try {
-      const res = await api.trackOrder(cleanNum, mail);
+      const res = await api.trackOrder(cleanNum, cleanMail);
       setFoundOrder(toDisplayOrder(res.order));
       setSearched(true);
     } catch {
@@ -68,7 +69,7 @@ export function TrackOrderPage({
         (o) =>
           (o.orderNumber.toLowerCase() === cleanNum.toLowerCase() ||
             (o.trackingNumber && o.trackingNumber.toLowerCase() === cleanNum.toLowerCase())) &&
-          (!mail?.trim() || o.email.toLowerCase() === mail.trim().toLowerCase())
+          o.email.toLowerCase() === cleanMail
       );
       setFoundOrder(localMatch ?? null);
       setSearched(true);
@@ -79,11 +80,16 @@ export function TrackOrderPage({
 
   useEffect(() => {
     try {
-      const param = new URLSearchParams(window.location.search).get('order');
+      const params = new URLSearchParams(window.location.search);
+      const param = params.get('order');
+      const mailParam = params.get('email');
       if (!param) return;
       const cleanParam = param.trim().replace(/^#/, '');
       setOrderNum(cleanParam);
-      void performLookup(cleanParam);
+      if (mailParam) {
+        setEmail(mailParam.trim());
+        void performLookup(cleanParam, mailParam.trim());
+      }
     } catch {}
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -133,8 +139,9 @@ export function TrackOrderPage({
               />
             </label>
             <label className="block sm:col-span-5">
-              <span className="text-xs font-bold uppercase text-neutral-700">Email address (optional)</span>
+              <span className="text-xs font-bold uppercase text-neutral-700">Email address</span>
               <input
+                required
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}

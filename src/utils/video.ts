@@ -95,7 +95,7 @@ export function parseProductVideo(
   }
 
   // Any other valid https URL
-  if (/^https?:\/\//i.test(url)) {
+  if (/^https:\/\//i.test(url)) {
     return {
       kind: 'external',
       rawUrl: url,

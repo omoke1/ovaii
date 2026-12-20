@@ -162,7 +162,11 @@ export function Footer({
                 <li key={link.id}>
                   {link.linkType === 'url' ? (
                     <a
-                      href={link.target}
+                      href={
+                        /^https?:\/\//i.test(link.target) || (link.target.startsWith('/') && !link.target.startsWith('//'))
+                          ? link.target
+                          : '#'
+                      }
                       target="_blank"
                       rel="noopener noreferrer"
                       className={`hover:underline underline-offset-4 transition-colors ${

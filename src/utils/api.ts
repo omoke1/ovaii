@@ -47,6 +47,8 @@ export interface HealthResponse {
 export interface BootstrapResponse {
   dbEngine: 'supabase' | 'local-store';
   resendConfigured: boolean;
+  stripeConfigured?: boolean;
+  stripeMode?: 'test' | 'live' | 'unconfigured';
   products: Product[];
   collections: CollectionItem[];
   categories: CategoryRecord[];
@@ -71,6 +73,8 @@ export interface BootstrapResponse {
 export interface AdminBootstrapResponse {
   dbEngine: 'supabase' | 'local-store';
   resendConfigured: boolean;
+  stripeConfigured?: boolean;
+  stripeMode?: 'test' | 'live' | 'unconfigured';
   orders: OrderRecord[];
   returns: ReturnRequest[];
   dispatches: NotificationDispatch[];
@@ -240,6 +244,20 @@ export const api = {
       body: payload,
     }),
 
+  createStripeCheckoutSession: (payload: { orderNumber: string; email: string }) =>
+    apiRequest<{ url: string; sessionId: string; mode: 'test' | 'live' | 'unconfigured' }>(
+      '/api/payments/stripe/checkout-session',
+      { method: 'POST', body: payload }
+    ),
+
+  confirmStripeSession: (payload: { sessionId: string; orderNumber: string }) =>
+    apiRequest<{
+      verified: boolean;
+      order: OrderRecord;
+      mode: 'test' | 'live';
+      emailDelivery?: EmailDeliveryResult;
+    }>('/api/payments/stripe/confirm', { method: 'POST', body: payload }),
+
   // Customer Auth (Email OTP Primary + Optional Backup Password)
   requestCustomerOtp: (payload: { email: string; name?: string }) =>
     apiRequest<{ ok: boolean; requiresName: boolean; cooldownSeconds: number }>(
@@ -278,12 +296,18 @@ export const api = {
       auth: 'customer',
     }),
 
-  updateCustomerPassword: (payload: { currentPassword?: string; newPassword: string }) =>
-    apiRequest<{ ok: boolean; hasPassword: boolean }>('/api/account/password', {
-      method: 'POST',
-      body: payload,
-      auth: 'customer',
-    }),
+  updateCustomerPassword: async (payload: { currentPassword?: string; newPassword: string }) => {
+    const res = await apiRequest<{ ok: boolean; hasPassword: boolean; token?: string }>(
+      '/api/account/password',
+      {
+        method: 'POST',
+        body: payload,
+        auth: 'customer',
+      }
+    );
+    if (res.token) setCustomerToken(res.token);
+    return res;
+  },
 
   addCustomerAddress: (addr: CustomerAddress) =>
     apiRequest<{ addresses: CustomerAddress[] }>('/api/account/addresses', {
@@ -642,11 +666,12 @@ export const api = {
 
   sendEmailViaResend: (payload: {
     to: string;
-    subject: string;
-    htmlBody: string;
-    textBody: string;
+    templateId: EmailTemplateId;
     templateName?: string;
     orderNumber?: string;
+    returnId?: string;
+    customerName?: string;
+    outcome?: 'Approved' | 'Rejected';
   }) =>
     apiRequest<{
       ok: boolean;

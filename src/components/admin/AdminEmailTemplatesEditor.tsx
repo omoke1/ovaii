@@ -302,11 +302,12 @@ export function AdminEmailTemplatesEditor({
     try {
       const sent = await api.sendEmailViaResend({
         to: cleanTo,
-        subject: renderedSubject,
-        htmlBody: renderedHtml,
-        textBody: renderedPlain,
+        templateId: activeTemplate.id,
         templateName: activeTemplate.name,
-        orderNumber: mergeContext.vars.order_number,
+        orderNumber: boundOrder?.orderNumber,
+        returnId: boundReturn?.id,
+        customerName: sampleCustomerName,
+        outcome: returnOutcome,
       });
       onDispatchesUpdated?.(sent.dispatches);
       onSendTestEmail?.({
@@ -364,11 +365,12 @@ export function AdminEmailTemplatesEditor({
         const textBody = renderEmailPlainText(tpl, ctx, settings, 'Approved');
         const sent = await api.sendEmailViaResend({
           to: cleanTo,
-          subject,
-          htmlBody,
-          textBody,
+          templateId: tpl.id,
           templateName: tpl.name,
-          orderNumber: ctx.vars.order_number,
+          orderNumber: boundOrder?.orderNumber,
+          returnId: boundReturn?.id,
+          customerName: sampleCustomerName,
+          outcome: 'Approved',
         });
         onDispatchesUpdated?.(sent.dispatches);
         delivered.push(tpl.name);
@@ -1165,7 +1167,7 @@ export function AdminEmailTemplatesEditor({
                 <iframe
                   title={`Email Preview — ${activeTemplate.name}`}
                   srcDoc={renderedHtml}
-                  sandbox="allow-same-origin"
+                  sandbox=""
                   className="w-full h-[640px] border-0 bg-white block"
                 />
               </div>

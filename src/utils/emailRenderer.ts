@@ -234,15 +234,21 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function resolveEmailAssetUrl(rawUrl: string | undefined, baseUrl?: string): string {
+function resolveEmailAssetUrl(
+  rawUrl: string | undefined,
+  baseUrl?: string,
+  allowDataUri = false
+): string {
   const clean = (rawUrl || '').trim();
   if (!clean) return '';
-  if (/^(https?:|data:|cid:)/i.test(clean)) return clean;
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (allowDataUri && /^(data:image\/|cid:)/i.test(clean)) return clean;
+  if (!clean.startsWith('/') || clean.startsWith('//')) return '';
   const origin =
     baseUrl?.replace(/\/+$/, '') ||
     (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
   if (origin) {
-    return `${origin}${clean.startsWith('/') ? '' : '/'}${clean}`;
+    return `${origin}${clean}`;
   }
   return clean;
 }
@@ -273,7 +279,8 @@ export function renderEmailHtml(
 
   const resolvedHeroSrc = resolveEmailAssetUrl(
     tpl.heroImageUrl || (!tpl.showOrderSummary ? ctx.items[0]?.imageSrc : ''),
-    baseUrl
+    baseUrl,
+    true
   );
   const heroHtml =
     tpl.showHeroBanner && resolvedHeroSrc
@@ -325,7 +332,7 @@ export function renderEmailHtml(
           </tr>
           ${ctx.items
             .map((item) => {
-              const itemImgSrc = resolveEmailAssetUrl(item.imageSrc, baseUrl);
+              const itemImgSrc = resolveEmailAssetUrl(item.imageSrc, baseUrl, true);
               const sizeLabel = item.size ? item.size.split(' - ')[0] : '';
               return `<tr>
                 <td style="padding:14px 20px;border-bottom:1px solid #f2f2f2;">
@@ -438,7 +445,7 @@ export function renderEmailHtml(
                   ${ctx.recommendations
                     .slice(0, 2)
                     .map((rec, idx) => {
-                      const recImg = resolveEmailAssetUrl(rec.image.src, baseUrl);
+                      const recImg = resolveEmailAssetUrl(rec.image.src, baseUrl, true);
                       const padLeft = idx === 0 ? '0' : '8px';
                       const padRight = idx === 1 ? '0' : '8px';
                       return `<td width="50%" valign="top" style="padding:0 ${padRight} 0 ${padLeft};">
@@ -483,8 +490,8 @@ export function renderEmailHtml(
   const newUrl = escapeHtml(resolveEmailAssetUrl('/new', baseUrl) || '#');
   const faqUrl = escapeHtml(resolveEmailAssetUrl('/faq', baseUrl) || '#');
   const accountUrl = escapeHtml(resolveEmailAssetUrl('/account', baseUrl) || '#');
-  const igUrl = escapeHtml(settings.socialInstagram || 'https://instagram.com/ovaii');
-  const ttUrl = escapeHtml(settings.socialTiktok || 'https://tiktok.com/@ovaii');
+  const igUrl = escapeHtml(resolveEmailAssetUrl(settings.socialInstagram, baseUrl) || 'https://instagram.com/ovaii');
+  const ttUrl = escapeHtml(resolveEmailAssetUrl(settings.socialTiktok, baseUrl) || 'https://tiktok.com/@ovaii');
 
   return `<!doctype html>
 <html lang="en">

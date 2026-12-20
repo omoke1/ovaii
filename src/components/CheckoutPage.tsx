@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -38,7 +38,10 @@ interface CheckoutPageProps {
   appliedPromo?: { code: string; type: 'percent' | 'fixed'; value: number } | null;
   appliedPromoCode?: string;
   customerProfile?: CustomerProfile;
+  stripeConfigured?: boolean;
+  stripeMode?: 'test' | 'live' | 'unconfigured';
   onPlaceOrder: (order: OrderRecord, emailDelivery: EmailDeliveryResult) => void;
+  onStripeConfirmed?: (order: OrderRecord, emailDelivery?: EmailDeliveryResult) => void;
   onNavigate: (route: RoutePath) => void;
 }
 
@@ -51,7 +54,10 @@ export function CheckoutPage({
   appliedPromo,
   appliedPromoCode,
   customerProfile,
+  stripeConfigured = false,
+  stripeMode = 'unconfigured',
   onPlaceOrder,
+  onStripeConfirmed,
   onNavigate,
 }: CheckoutPageProps) {
   const activeCouriers = couriers.filter((c) => c.active);
@@ -70,7 +76,45 @@ export function CheckoutPage({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
-  const [emailResult, setEmailResult] = useState<EmailDeliveryResult | null>(null);
+  const [pendingStripeOrder, setPendingStripeOrder] = useState<OrderRecord | null>(null);
+  const [verifyingStripe, setVerifyingStripe] = useState(false);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const sessionId = params.get('stripe_session');
+      const orderNum = params.get('order');
+      const cancelled = params.get('cancelled');
+
+      if (cancelled === '1') {
+        setSubmitError(
+          `Stripe checkout was cancelled${orderNum ? ` for order #${orderNum}` : ''}. Your order remains pending payment.`
+        );
+        return;
+      }
+
+      if (sessionId && orderNum) {
+        setVerifyingStripe(true);
+        void api
+          .confirmStripeSession({ sessionId, orderNumber: orderNum })
+          .then((res) => {
+            if (res.verified && res.order) {
+              setConfirmedOrder(res.order);
+              onStripeConfirmed?.(res.order, res.emailDelivery);
+              window.history.replaceState({}, '', '/checkout');
+            }
+          })
+          .catch((err) => {
+            setSubmitError(
+              err instanceof Error ? err.message : 'Unable to confirm Stripe payment.'
+            );
+          })
+          .finally(() => setVerifyingStripe(false));
+      }
+    } catch {
+      // Ignore URL parse errors
+    }
+  }, [onStripeConfirmed]);
 
   const selectedCourier =
     availableCouriers.find((c) => c.id === selectedCourierId) ?? defaultCourier;
@@ -116,28 +160,51 @@ export function CheckoutPage({
     setSubmitting(true);
 
     try {
-      const res = await api.placeOrder({
-        customerName: customerName.trim(),
-        email: email.trim().toLowerCase(),
-        phone: phone.trim() || undefined,
-        address: address.trim(),
-        city: city.trim(),
-        postalCode: postalCode.trim().toUpperCase(),
-        courierId: selectedCourier?.id,
-        paymentMethod,
-        promoCode: promoApplied ? resolvedPromoCode : undefined,
-        items: detailedItems.map((entry) => ({
-          productId: entry.productId,
-          colourId: entry.colourId,
-          colourName: entry.colourName,
-          size: entry.size,
-          quantity: entry.quantity,
-        })),
-      });
+      let createdOrder: OrderRecord;
+      let delivery: EmailDeliveryResult = { sent: false, provider: 'unconfigured' };
 
-      onPlaceOrder(res.order, res.emailDelivery);
-      setConfirmedOrder(res.order);
-      setEmailResult(res.emailDelivery);
+      if (paymentMethod === 'card' && stripeConfigured && pendingStripeOrder) {
+        createdOrder = pendingStripeOrder;
+      } else {
+        const res = await api.placeOrder({
+          customerName: customerName.trim(),
+          email: email.trim().toLowerCase(),
+          phone: phone.trim() || undefined,
+          address: address.trim(),
+          city: city.trim(),
+          postalCode: postalCode.trim().toUpperCase(),
+          courierId: selectedCourier?.id,
+          paymentMethod,
+          promoCode: promoApplied ? resolvedPromoCode : undefined,
+          items: detailedItems.map((entry) => ({
+            productId: entry.productId,
+            colourId: entry.colourId,
+            colourName: entry.colourName,
+            size: entry.size,
+            quantity: entry.quantity,
+          })),
+        });
+        createdOrder = res.order;
+        delivery = res.emailDelivery;
+        if (paymentMethod === 'card' && stripeConfigured) {
+          setPendingStripeOrder(createdOrder);
+        }
+      }
+
+      if (paymentMethod === 'card' && stripeConfigured) {
+        const session = await api.createStripeCheckoutSession({
+          orderNumber: createdOrder.orderNumber,
+          email: createdOrder.email,
+        });
+        if (session.url && session.url.startsWith('https://checkout.stripe.com/')) {
+          window.location.assign(session.url);
+          return;
+        }
+        throw new Error('Invalid Stripe checkout redirect URL.');
+      }
+
+      onPlaceOrder(createdOrder, delivery);
+      setConfirmedOrder(createdOrder);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Unable to place order.');
@@ -145,6 +212,21 @@ export function CheckoutPage({
       setSubmitting(false);
     }
   };
+
+  if (verifyingStripe) {
+    return (
+      <div className="bg-[#f4f4f4] min-h-[70vh] flex items-center justify-center p-6">
+        <div className="bg-white border border-neutral-200 px-8 py-10 text-center space-y-2 max-w-md">
+          <p className="text-xs font-extrabold uppercase tracking-[0.08em] text-[#018849]">
+            Verifying Payment
+          </p>
+          <p className="text-sm text-neutral-700">
+            Confirming your payment directly with Stripe…
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (confirmedOrder) {
     return (
@@ -159,22 +241,6 @@ export function CheckoutPage({
               <h1 className="text-2xl font-extrabold text-neutral-950 mt-0.5">
                 Thank you for your order
               </h1>
-              {emailResult?.sent ? (
-                <p className="text-sm text-neutral-600 mt-1">
-                  Order confirmation email sent via Resend to{' '}
-                  <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
-                </p>
-              ) : (
-                <p className="text-sm text-neutral-600 mt-1">
-                  Order saved for{' '}
-                  <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
-                  {emailResult?.provider === 'unconfigured'
-                    ? ' Configure RESEND_API_KEY on the server to enable automatic email delivery.'
-                    : emailResult?.error
-                      ? ` Email notice: ${emailResult.error}`
-                      : ''}
-                </p>
-              )}
             </div>
           </div>
 
@@ -301,15 +367,20 @@ export function CheckoutPage({
   if (detailedItems.length === 0) {
     return (
       <div className="bg-[#f4f4f4] min-h-[60vh] py-20 px-4 text-center">
-        <div className="max-w-md mx-auto bg-white p-10 border border-neutral-200">
+        <div className="max-w-md mx-auto bg-white p-10 border border-neutral-200 space-y-4">
+          {submitError ? (
+            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-2 text-left">
+              {submitError}
+            </p>
+          ) : null}
           <h1 className="text-lg font-extrabold uppercase">Nothing to checkout yet</h1>
-          <p className="text-sm text-neutral-600 mt-2">
+          <p className="text-sm text-neutral-600">
             Add at least one item to your bag before checking out.
           </p>
           <button
             type="button"
             onClick={() => onNavigate('women')}
-            className="mt-6 px-6 py-3 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em]"
+            className="mt-2 px-6 py-3 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em]"
           >
             Browse products
           </button>
@@ -503,7 +574,13 @@ export function CheckoutPage({
                 </button>
               </div>
               <p className="text-xs text-neutral-500 pt-1">
-                Orders are validated server-side against live inventory and confirmed via email.
+                {paymentMethod === 'card' && stripeConfigured
+                  ? stripeMode === 'test'
+                    ? 'Stripe Test Mode active — you will be redirected to Stripe Checkout to pay with a test card.'
+                    : 'Secure card payment powered by Stripe Checkout.'
+                  : paymentMethod === 'card'
+                    ? 'Order will be saved as Pending payment until STRIPE_SECRET_KEY (sk_test_...) is set on the server.'
+                    : 'Orders are validated server-side against live inventory and confirmed via email.'}
               </p>
             </section>
           </div>
