@@ -247,20 +247,20 @@ type MarketingTab = 'discounts' | 'campaigns' | 'email' | 'abandoned' | 'ads' | 
 type SalesChartPeriod = 'daily' | 'weekly' | 'monthly';
 
 export function AdminDashboard({
-  products,
-  orders,
+  products = [],
+  orders = [],
   returns = [],
   dispatches = [],
-  collections,
-  categories,
+  collections = [],
+  categories = [],
   analytics,
-  discounts,
-  campaigns,
-  broadcasts,
-  abandonedCarts,
-  activityLog,
-  team,
-  users,
+  discounts = [],
+  campaigns = [],
+  broadcasts = [],
+  abandonedCarts = [],
+  activityLog = [],
+  team = [],
+  users = [],
   settings,
   dbEngine = 'local-store',
   resendConfigured = false,
@@ -332,6 +332,21 @@ export function AdminDashboard({
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [salesPeriod, setSalesPeriod] = useState<SalesChartPeriod>('daily');
+
+  const safeAnalytics = analytics ?? {
+    visitors: 0,
+    pageViews: 0,
+    productClicks: 0,
+    addBag: 0,
+    checkoutStarts: 0,
+    ordersCompleted: 0,
+    revenue: 0,
+    addToBagClicks: 0,
+    searchCount: 0,
+    sources: {},
+    productClickMap: {},
+    devices: { mobile: 0, desktop: 0, tablet: 0 },
+  };
 
   // Toast + Confirmation dialog
   const [savedToast, setSavedToast] = useState<string | null>(null);
@@ -3133,12 +3148,12 @@ export function AdminDashboard({
 
             {/* ================= 7. ANALYTICS ================= */}
             {section === 'analytics' && (() => {
-              const visitorsCount = analytics.visitors;
-              const pageViewsCount = analytics.pageViews;
-              const productClicksCount = analytics.productClicks;
-              const addToBagCount = analytics.addToBagClicks;
-              const checkoutStartsCount = analytics.checkoutStarts;
-              const searchCount = analytics.searchCount;
+              const visitorsCount = safeAnalytics.visitors;
+              const pageViewsCount = safeAnalytics.pageViews;
+              const productClicksCount = safeAnalytics.productClicks;
+              const addToBagCount = safeAnalytics.addToBagClicks;
+              const checkoutStartsCount = safeAnalytics.checkoutStarts;
+              const searchCount = safeAnalytics.searchCount;
               const totalClicks = productClicksCount + addToBagCount + checkoutStartsCount + searchCount;
               const purchasedCount = liveOrders.length;
               const visitorDivisor = Math.max(1, visitorsCount);
@@ -3181,7 +3196,7 @@ export function AdminDashboard({
                 },
               ];
 
-              const sourceEntries = Object.entries(analytics.sources ?? {});
+              const sourceEntries = Object.entries(safeAnalytics.sources ?? {});
               const trafficSources = sourceEntries
                 .map(([source, data]) => ({
                   source,
@@ -3194,13 +3209,13 @@ export function AdminDashboard({
               const topClickedProducts = products
                 .map((p) => ({
                   product: p,
-                  clicks: analytics.productClickMap[p.id] ?? 0,
+                  clicks: safeAnalytics.productClickMap[p.id] ?? 0,
                 }))
                 .sort((a, b) => b.clicks - a.clicks)
                 .slice(0, 6);
               const maxProdClick = Math.max(1, ...topClickedProducts.map((x) => x.clicks));
 
-              const devCounts = analytics.devices ?? { mobile: 0, desktop: 0, tablet: 0 };
+              const devCounts = safeAnalytics.devices ?? { mobile: 0, desktop: 0, tablet: 0 };
               const devTotal = devCounts.mobile + devCounts.desktop + devCounts.tablet;
               const deviceRows = [
                 {

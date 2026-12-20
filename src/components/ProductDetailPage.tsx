@@ -56,12 +56,14 @@ export function ProductDetailPage({
   onSelectProduct,
   onNavigate,
 }: ProductDetailPageProps) {
+  const safeColourways = product?.colourways ?? [{ id: 'default', name: product?.color || 'Standard', image: product?.image || '' }];
   const defaultColour =
-    product.colourways.find((c) => c.id === initialColourId) ?? product.colourways[0];
+    safeColourways.find((c) => c.id === initialColourId) ?? safeColourways[0];
 
   const [selectedColour, setSelectedColour] = useState<Colourway>(defaultColour);
   const [activeSlide, setActiveSlide] = useState(0);
-  const [selectedSize, setSelectedSize] = useState<string>(product.sizes[0] ?? '');
+  const safeSizes = product?.sizes ?? ['One Size'];
+  const [selectedSize, setSelectedSize] = useState<string>(safeSizes[0] ?? '');
   const [openSection, setOpenSection] = useState<string | null>(null);
   const [videoOpen, setVideoOpen] = useState(false);
   const [fitModalOpen, setFitModalOpen] = useState(false);
@@ -83,11 +85,13 @@ export function ProductDetailPage({
   const [revFit, setRevFit] = useState<ReviewItem['fitFeedback']>('True to size');
 
   useEffect(() => {
+    const safeCws = product?.colourways ?? [{ id: 'default', name: product?.color || 'Standard', image: product?.image || '' }];
     const nextColour =
-      product.colourways.find((c) => c.id === initialColourId) ?? product.colourways[0];
+      safeCws.find((c) => c.id === initialColourId) ?? safeCws[0];
     setSelectedColour(nextColour);
     setActiveSlide(0);
-    setSelectedSize(product.sizes[0] ?? '');
+    const sSizes = product?.sizes ?? ['One Size'];
+    setSelectedSize(sSizes[0] ?? '');
     setOpenSection(null);
     setReviewFormOpen(false);
   }, [product, initialColourId]);
