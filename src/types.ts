@@ -1,0 +1,596 @@
+import type {
+  OrderStatus,
+  PageWidthKey,
+  PageWidthMode,
+  PaymentStatus,
+  ProductStatus,
+  StoreCurrency,
+  TeamRole,
+} from './utils/layout';
+
+export type {
+  OrderStatus,
+  PageWidthKey,
+  PageWidthMode,
+  PaymentStatus,
+  ProductStatus,
+  StoreCurrency,
+  TeamRole,
+};
+
+export type RoutePath =
+  | 'home'
+  | 'women'
+  | 'men'
+  | 'new'
+  | 'sale'
+  | 'product'
+  | 'bag'
+  | 'checkout'
+  | 'saved'
+  | 'account'
+  | 'track'
+  | 'admin'
+  | 'brands'
+  | 'collections'
+  | 'faq'
+  | 'delivery'
+  | 'privacy'
+  | 'terms'
+  | 'blog'
+  | 'page';
+
+export type Department = 'women' | 'men';
+
+export type Category = string;
+
+export type DepartmentScope = 'all' | Department;
+
+export interface CategoryRecord {
+  id: string;
+  name: string;
+  slug: string;
+  department: DepartmentScope;
+  description: string;
+  status: 'Active' | 'Hidden';
+}
+
+export interface AnalyticsData {
+  visitors: number;
+  pageViews: number;
+  productClicks: number;
+  addToBagClicks: number;
+  checkoutStarts: number;
+  searchCount: number;
+  productClickMap: Record<string, number>;
+}
+
+export type FitRange = 'Regular' | 'Tall' | 'Petite' | 'Curve' | 'Plus';
+
+export type SortOption = 'recommended' | 'newest' | 'price-asc' | 'price-desc';
+
+export interface ImageCrop {
+  src: string;
+  objectPosition?: string;
+  scale?: number;
+  origin?: string;
+  filter?: string;
+}
+
+export interface Colourway {
+  id: string;
+  name: string;
+  image: ImageCrop;
+}
+
+export interface ReviewItem {
+  id: string;
+  author: string;
+  rating: number;
+  title: string;
+  comment: string;
+  fitFeedback: 'Runs small' | 'True to size' | 'Runs large';
+  date: string;
+  verified: boolean;
+}
+
+export interface Product {
+  id: string;
+  sku?: string;
+  status?: ProductStatus;
+  department: Department;
+  brand: string;
+  title: string;
+  category: string;
+  collectionName?: string;
+  fit: FitRange;
+  price: number;
+  originalPrice?: number;
+  stock: number;
+  variantStock?: Record<string, number>;
+  weightKg?: number;
+  tags?: string[];
+  color: string;
+  colourways: Colourway[];
+  tag?: 'New' | 'Sale' | 'Selling fast' | 'Exclusive';
+  sizes: string[];
+  isNew: boolean;
+  featured: boolean;
+  image: ImageCrop;
+  gallery: ImageCrop[];
+  alt: string;
+  description: string;
+  sizeAndFit: string[];
+  productDetails: string[];
+  composition: string;
+  care: string;
+  aboutMe: string;
+  modelNote: string;
+  rating: number;
+  reviewCount: number;
+  reviews: ReviewItem[];
+  lookProductIds: string[];
+  pairProductIds?: string[];
+  shippingRestriction?: string;
+  hasVideo?: boolean;
+  videoUrl?: string;
+  videoStartSec?: number;
+  videoEndSec?: number;
+}
+
+export interface CartItem {
+  key: string;
+  productId: string;
+  colourId: string;
+  colourName: string;
+  size: string;
+  quantity: number;
+}
+
+export interface TrackingEvent {
+  label: string;
+  timestamp: string;
+  location: string;
+}
+
+export interface OrderRecord {
+  orderNumber: string;
+  customerName: string;
+  email: string;
+  phone?: string;
+  address: string;
+  city: string;
+  postalCode: string;
+  deliveryMethod: string;
+  paymentLabel: string;
+  paymentStatus?: PaymentStatus;
+  subtotal: number;
+  discount: number;
+  shipping: number;
+  total: number;
+  items: Array<{
+    productId: string;
+    title: string;
+    brand: string;
+    colourName: string;
+    size: string;
+    quantity: number;
+    unitPrice: number;
+    image: ImageCrop;
+  }>;
+  placedAt: string;
+  status: OrderStatus;
+  trackingNumber?: string;
+  courier?: string;
+  courierId?: string;
+  courierTrackingUrl?: string;
+  estimatedDelivery?: string;
+  packageWeightKg?: number;
+  dispatchNote?: string;
+  notes?: string;
+  trackingEvents?: TrackingEvent[];
+}
+
+export interface CourierPartner {
+  id: string;
+  name: string;
+  code: string;
+  serviceLevel: string;
+  etaText: string;
+  rate: number;
+  trackingUrlTemplate: string;
+  regions: string;
+  supportsExpress: boolean;
+  active: boolean;
+  isDefaultStandard?: boolean;
+  isDefaultExpress?: boolean;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: TeamRole;
+  status: 'Active' | 'Suspended';
+  joinedAt: string;
+  lastActive?: string;
+  permissionsNote?: string;
+}
+
+export interface CustomerUser {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  address?: string;
+  notes?: string;
+  tier: 'Standard' | 'VIP';
+  status: 'Active' | 'Suspended';
+  ordersCount: number;
+  totalSpend: number;
+  joinedAt: string;
+  preferredDept: Department;
+}
+
+export interface CollectionItem {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  status: 'Active' | 'Hidden';
+  department: 'all' | Department;
+  coverImage?: string;
+  coverTitle?: string;
+  bannerImage?: string;
+  featured?: boolean;
+  displayOrder?: number;
+  productIds?: string[];
+}
+
+export interface DiscountCode {
+  id: string;
+  code: string;
+  type: 'percent' | 'fixed';
+  value: number;
+  minOrder: number;
+  usageLimit: number;
+  usedCount: number;
+  startDate?: string;
+  expiresAt: string;
+  appliesTo?: string;
+  active: boolean;
+}
+
+export interface MarketingCampaign {
+  id: string;
+  name: string;
+  description?: string;
+  channel: 'Instagram' | 'TikTok' | 'Email' | 'Google Ads' | 'Facebook';
+  status: 'Live' | 'Scheduled' | 'Ended';
+  startDate?: string;
+  endDate?: string;
+  bannerText?: string;
+  utmSource: string;
+  utmCampaign: string;
+  clicks: number;
+  orders: number;
+  revenue: number;
+}
+
+export interface EmailBroadcast {
+  id: string;
+  subject: string;
+  audience: 'All Subscribers' | 'VIP Customers' | 'Abandoned Carts';
+  sentAt: string;
+  recipients: number;
+  openRate: string;
+}
+
+export interface AbandonedCartRecord {
+  id: string;
+  customerName: string;
+  email: string;
+  itemsSummary: string;
+  value: number;
+  leftAt: string;
+  reminded: boolean;
+}
+
+export interface ActivityEntry {
+  id: string;
+  actor: string;
+  action: string;
+  category: 'order' | 'product' | 'team' | 'marketing' | 'settings' | 'collection' | 'category' | 'cms';
+  timestamp: string;
+}
+
+export interface StoreSettings {
+  storeName: string;
+  storeEmail: string;
+  storePhone?: string;
+  storeAddress?: string;
+  storeActive: boolean;
+  currency: StoreCurrency;
+  taxRatePercent: number;
+  taxIncludedInPrices?: boolean;
+  promoBannerText: string;
+  promoCode: string;
+  promoDiscountPercent: number;
+  freeDeliveryThreshold: number;
+  standardShippingFee: number;
+  expressShippingFee?: number;
+  shippingZones?: string;
+  paymentProvider?: string;
+  allowCardPayments?: boolean;
+  allowPayPal?: boolean;
+  allowBankTransfer?: boolean;
+  requireAccountCheckout?: boolean;
+  requirePhoneCheckout?: boolean;
+  twoFactorEnabled?: boolean;
+  sessionTimeoutHours?: number;
+  storefrontAnnouncementEnabled: boolean;
+  socialInstagram: string;
+  socialTiktok: string;
+  socialFacebook: string;
+  metaPixelId: string;
+  googleAnalyticsId: string;
+  googleAdsId: string;
+  notifyOnNewOrder: boolean;
+  notifyOnLowStock: boolean;
+  notifyCustomerOnShip?: boolean;
+  featuredColumns?: 3 | 4;
+  featuredProductCount?: number;
+  recommendedColumns?: 3 | 4;
+  recommendedProductCount?: number;
+  minProductPhotos?: number;
+  videoAutoplay?: boolean;
+  videoMaxDurationSec?: number;
+  enableFitPairing?: boolean;
+  fitPairingCount?: number;
+  hideHeaderInAdmin?: boolean;
+  hideFooterInAdmin?: boolean;
+  hideHeaderInAccount?: boolean;
+  hideFooterInAccount?: boolean;
+  pageWidths: Record<PageWidthKey, PageWidthMode>;
+}
+
+export interface AdminSession {
+  email: string;
+  name: string;
+  role: TeamRole;
+}
+
+export interface CustomerProfile {
+  name: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  postalCode: string;
+  avatarUrl?: string;
+  preferredDept: Department;
+  preferredSize: string;
+  marketingOptIn: boolean;
+}
+
+export interface CustomerAddress {
+  id: string;
+  fullName: string;
+  phone: string;
+  street: string;
+  city: string;
+  state: string;
+  country: string;
+  postalCode?: string;
+  instructions?: string;
+  isDefault: boolean;
+}
+
+export type ReturnStatus = 'Pending' | 'Approved' | 'Declined' | 'Completed';
+
+export interface ReturnRequest {
+  id: string;
+  orderNumber: string;
+  productId: string;
+  productTitle: string;
+  productImage: ImageCrop;
+  customerName: string;
+  email: string;
+  type: 'Return' | 'Exchange';
+  reason: string;
+  notes?: string;
+  photoUrl?: string;
+  status: ReturnStatus;
+  requestedAt: string;
+  adminNote?: string;
+}
+
+export interface CustomerNotification {
+  id: string;
+  title: string;
+  message: string;
+  type: 'order' | 'payment' | 'shipping' | 'delivery' | 'return' | 'collection';
+  timestamp: string;
+  read: boolean;
+}
+
+export interface NotificationDispatch {
+  id: string;
+  event:
+    | 'order_confirmed'
+    | 'status_update'
+    | 'shipped'
+    | 'delivered'
+    | 'return_update'
+    | 'test_email';
+  channel: 'email' | 'whatsapp';
+  recipientName: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  orderNumber?: string;
+  subject: string;
+  body: string;
+  actionUrl: string;
+  createdAt: string;
+}
+
+export type CmsLinkType = 'route' | 'page' | 'blog' | 'url';
+
+export interface TopBarUtilityLink {
+  id: string;
+  label: string;
+  linkType: CmsLinkType;
+  target: string;
+  active: boolean;
+}
+
+export interface TopUtilityBarConfig {
+  enabled: boolean;
+  leftNotice: string;
+  highlightEnabled: boolean;
+  highlightLabel: string;
+  highlightBg: string;
+  highlightAction: 'app-modal' | 'route' | 'page' | 'blog' | 'url';
+  highlightTarget: string;
+  links: TopBarUtilityLink[];
+  showCurrencySelector: boolean;
+}
+
+export interface FeaturedBrandItem {
+  id: string;
+  name: string;
+  image?: string;
+  department: DepartmentScope;
+  category?: string;
+  featuredTile: boolean;
+  showInStrip: boolean;
+  overlayStyle?: 'image-only' | 'ovaii-badge' | 'title-bottom';
+  active: boolean;
+}
+
+export interface FooterLinkItem {
+  id: string;
+  label: string;
+  linkType: CmsLinkType;
+  target: string;
+  highlight?: boolean;
+}
+
+export interface FooterColumn {
+  id: string;
+  heading: string;
+  links: FooterLinkItem[];
+}
+
+export interface FooterConfig {
+  columns: FooterColumn[];
+  brandBlurb: string;
+  copyrightText: string;
+  bottomLinks: FooterLinkItem[];
+}
+
+export interface StorePageRecord {
+  id: string;
+  slug: string;
+  eyebrow: string;
+  title: string;
+  metaDescription: string;
+  bodyParagraphs: string[];
+  faqs?: Array<{ q: string; a: string }>;
+  status: 'Published' | 'Hidden';
+  updatedAt: string;
+  isSystem?: boolean;
+}
+
+export type BlogCategory = string;
+
+export interface BlogPost {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string;
+  content: string;
+  coverImage: string;
+  category: BlogCategory;
+  author: string;
+  readTimeMinutes: number;
+  tags: string[];
+  focusKeyword: string;
+  metaTitle: string;
+  metaDescription: string;
+  linkedProductIds: string[];
+  featuredCollectionName?: string;
+  featured: boolean;
+  status: 'Published' | 'Draft' | 'Scheduled';
+  scheduledAt?: string;
+  publishedAt: string;
+  updatedAt: string;
+}
+
+export type EmailTemplateId =
+  | 'welcome'
+  | 'email_verification'
+  | 'password_reset'
+  | 'order_confirmation'
+  | 'payment_confirmation'
+  | 'payment_failed'
+  | 'order_processing'
+  | 'order_shipped'
+  | 'order_delivered'
+  | 'order_cancelled'
+  | 'refund_confirmation'
+  | 'return_received'
+  | 'return_decision'
+  | 'abandoned_cart'
+  | 'new_collection';
+
+export type EmailTemplateCategory =
+  | 'Account & Auth'
+  | 'Orders & Payments'
+  | 'Shipping & Returns'
+  | 'Lifecycle & Marketing';
+
+export interface EmailTemplateReturnRejectedVariant {
+  subject: string;
+  eyebrow: string;
+  headline: string;
+  bodyText: string;
+  highlightBoxTitle: string;
+  highlightBoxBody: string;
+  ctaLabel: string;
+  accentColor: string;
+}
+
+export interface EmailTemplateRecord {
+  id: EmailTemplateId;
+  name: string;
+  category: EmailTemplateCategory;
+  triggerLabel: string;
+  description: string;
+  enabled: boolean;
+  headerTheme: 'obsidian' | 'minimal' | 'emerald';
+  accentColor: string;
+  subject: string;
+  preheader: string;
+  eyebrow: string;
+  headline: string;
+  greeting: string;
+  bodyText: string;
+  highlightBoxTitle?: string;
+  highlightBoxBody?: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  secondaryCtaLabel?: string;
+  secondaryCtaUrl?: string;
+  footerNote: string;
+  heroImageUrl?: string;
+  showHeroBanner: boolean;
+  showOrderSummary: boolean;
+  showTrackingTimeline: boolean;
+  showVerificationCode: boolean;
+  showRecommendations: boolean;
+  returnRejectedVariant?: EmailTemplateReturnRejectedVariant;
+  updatedAt: string;
+}
+
+

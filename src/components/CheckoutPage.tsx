@@ -1,0 +1,560 @@
+import { useState, type FormEvent } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Lock,
+  Mail,
+  MessageCircle,
+  RotateCcw,
+  Truck,
+} from 'lucide-react';
+import { buildCarrierTrackingUrl, INITIAL_COURIERS } from '../data/cmsSeeds';
+import { containerWidthClass, formatMoney } from '../utils/layout';
+import {
+  buildMailtoUrl,
+  buildWhatsAppUrl,
+  downloadOrderInvoiceFile,
+  formatOrderInvoiceText,
+} from '../utils/notifications';
+import type {
+  CartItem,
+  CourierPartner,
+  OrderRecord,
+  Product,
+  RoutePath,
+  StoreSettings,
+} from '../types';
+import { SmartImage } from './SmartImage';
+
+interface CheckoutPageProps {
+  products: Product[];
+  couriers?: CourierPartner[];
+  settings: StoreSettings;
+  items: CartItem[];
+  promoApplied: boolean;
+  onPlaceOrder: (order: OrderRecord) => void;
+  onNavigate: (route: RoutePath) => void;
+}
+
+export function CheckoutPage({
+  products,
+  couriers = INITIAL_COURIERS,
+  settings,
+  items,
+  promoApplied,
+  onPlaceOrder,
+  onNavigate,
+}: CheckoutPageProps) {
+  const activeCouriers = couriers.filter((c) => c.active);
+  const availableCouriers = activeCouriers.length > 0 ? activeCouriers : INITIAL_COURIERS;
+  const defaultCourier =
+    availableCouriers.find((c) => c.isDefaultStandard) ?? availableCouriers[0];
+
+  const [customerName, setCustomerName] = useState('');
+  const [email, setEmail] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [postalCode, setPostalCode] = useState('');
+  const [selectedCourierId, setSelectedCourierId] = useState<string>(defaultCourier?.id ?? '');
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'paypal'>('card');
+  const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
+
+  const selectedCourier =
+    availableCouriers.find((c) => c.id === selectedCourierId) ?? defaultCourier;
+
+  const detailedItems = items
+    .map((item) => {
+      const product = products.find((p) => p.id === item.productId);
+      if (!product) return null;
+      const cw = product.colourways.find((c) => c.id === item.colourId);
+      return { ...item, product, image: cw?.image ?? product.image };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  const subtotal = detailedItems.reduce(
+    (sum, entry) => sum + entry.product.price * entry.quantity,
+    0
+  );
+  const discount = promoApplied ? subtotal * (settings.promoDiscountPercent / 100) : 0;
+  const afterDiscount = Math.max(0, subtotal - discount);
+  const isFreeStandard =
+    selectedCourier &&
+    !selectedCourier.supportsExpress &&
+    afterDiscount >= settings.freeDeliveryThreshold;
+  const shipping = selectedCourier
+    ? isFreeStandard
+      ? 0
+      : selectedCourier.rate
+    : afterDiscount >= settings.freeDeliveryThreshold
+      ? 0
+      : settings.standardShippingFee;
+  const total = afterDiscount + shipping;
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const courierCode = selectedCourier?.code || 'OVX';
+    const trackingNumber = `${courierCode}-${Math.floor(10000000 + Math.random() * 89999999)}`;
+    const carrierUrl = buildCarrierTrackingUrl(
+      selectedCourier?.trackingUrlTemplate,
+      trackingNumber
+    );
+    const order: OrderRecord = {
+      orderNumber: `OV-${Math.floor(100000 + Math.random() * 900000)}`,
+      customerName: customerName.trim(),
+      email: email.trim(),
+      address: address.trim(),
+      city: city.trim(),
+      postalCode: postalCode.trim().toUpperCase(),
+      deliveryMethod: selectedCourier
+        ? `${selectedCourier.name} — ${selectedCourier.serviceLevel} (${selectedCourier.etaText})`
+        : 'Standard Delivery (3–5 working days)',
+      paymentLabel: paymentMethod === 'card' ? 'Credit / Debit Card (Demo)' : 'PayPal (Demo)',
+      subtotal,
+      discount,
+      shipping,
+      total,
+      items: detailedItems.map((e) => ({
+        productId: e.productId,
+        title: e.product.title,
+        brand: e.product.brand,
+        colourName: e.colourName,
+        size: e.size,
+        quantity: e.quantity,
+        unitPrice: e.product.price,
+        image: e.image,
+      })),
+      placedAt: new Date().toLocaleDateString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }),
+      status: 'Pending payment',
+      trackingNumber,
+      courierId: selectedCourier?.id,
+      courier: selectedCourier?.name ?? 'Standard Courier',
+      courierTrackingUrl: carrierUrl ?? undefined,
+      estimatedDelivery: selectedCourier?.etaText ?? '3–5 working days',
+      trackingEvents: [
+        {
+          label: `Order placed — assigned to ${selectedCourier?.name ?? 'Courier'}`,
+          timestamp: new Date().toLocaleString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          location: 'Online Store',
+        },
+      ],
+    };
+    onPlaceOrder(order);
+    setConfirmedOrder(order);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  if (confirmedOrder) {
+    return (
+      <div className="bg-[#f4f4f4] min-h-[70vh] py-12 px-4">
+        <div className="max-w-2xl mx-auto bg-white border border-neutral-200 p-8 sm:p-10 space-y-6">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="w-8 h-8 text-[#018849] shrink-0 mt-0.5" />
+            <div>
+              <p className="text-xs font-extrabold uppercase tracking-[0.06em] text-[#018849]">
+                Order #{confirmedOrder.orderNumber}
+              </p>
+              <h1 className="text-2xl font-extrabold text-neutral-950 mt-0.5">
+                Thank you for your order
+              </h1>
+              <p className="text-sm text-neutral-600 mt-1">
+                Confirmation sent to <span className="font-semibold text-neutral-950">{confirmedOrder.email}</span>.
+              </p>
+            </div>
+          </div>
+
+          <div className="border-t border-b border-neutral-200 py-5 space-y-3">
+            {confirmedOrder.items.map((item) => (
+              <div key={`${item.productId}-${item.size}`} className="flex items-center gap-4 text-sm">
+                <div className="w-14 aspect-[3/4] bg-[#f2f2f2] shrink-0 overflow-hidden">
+                  <SmartImage crop={item.image} alt={item.title} className="w-full h-full" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold text-neutral-950 truncate">{item.title}</p>
+                  <p className="text-xs text-neutral-500">
+                    {item.colourName} · {item.size} · Qty {item.quantity}
+                  </p>
+                </div>
+                <span className="font-bold tabular-nums">
+                  ${(item.unitPrice * item.quantity).toFixed(2)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs text-neutral-700">
+            <div>
+              <p className="font-bold uppercase tracking-[0.04em] text-neutral-950 mb-1">
+                Delivering to
+              </p>
+              <p>{confirmedOrder.customerName}</p>
+              <p>{confirmedOrder.address}</p>
+              <p>
+                {confirmedOrder.city}, {confirmedOrder.postalCode}
+              </p>
+            </div>
+            <div>
+              <p className="font-bold uppercase tracking-[0.04em] text-neutral-950 mb-1">
+                Courier, Delivery &amp; Payment
+              </p>
+              <p>{confirmedOrder.deliveryMethod}</p>
+              {confirmedOrder.trackingNumber && (
+                <p className="font-mono text-[11px] text-neutral-600 mt-0.5">
+                  Tracking: {confirmedOrder.trackingNumber}
+                </p>
+              )}
+              {confirmedOrder.courierTrackingUrl && (
+                <a
+                  href={confirmedOrder.courierTrackingUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#018849] hover:underline mt-0.5"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  Track directly with {confirmedOrder.courier}
+                </a>
+              )}
+              <p className="mt-1">{confirmedOrder.paymentLabel}</p>
+              <p className="font-bold text-neutral-950 mt-2 tabular-nums">
+                Total paid: {formatMoney(confirmedOrder.total, settings.currency)}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
+            <a
+              href={buildMailtoUrl(
+                confirmedOrder.email,
+                `Order #${confirmedOrder.orderNumber} Confirmed — ${settings.storeName} Invoice`,
+                formatOrderInvoiceText(confirmedOrder, settings)
+              )}
+              className="h-10 px-3 border border-neutral-300 hover:border-neutral-950 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email Receipt
+            </a>
+            <a
+              href={buildWhatsAppUrl(
+                settings.storePhone,
+                formatOrderInvoiceText(confirmedOrder, settings)
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-10 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp Receipt
+            </a>
+            <button
+              type="button"
+              onClick={() => downloadOrderInvoiceFile(confirmedOrder, settings)}
+              className="h-10 px-3 border border-neutral-300 hover:border-neutral-950 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Invoice
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('track')}
+              className="flex-1 h-11 bg-[#018849] hover:bg-[#006d3a] text-white text-xs font-extrabold uppercase tracking-[0.06em] transition-colors"
+            >
+              Track order live
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('account')}
+              className="flex-1 h-11 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em] hover:bg-neutral-800 transition-colors"
+            >
+              View order history
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="flex-1 h-11 border border-neutral-950 text-neutral-950 text-xs font-extrabold uppercase tracking-[0.06em] hover:bg-neutral-100 transition-colors"
+            >
+              Continue shopping
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (detailedItems.length === 0) {
+    return (
+      <div className="bg-[#f4f4f4] min-h-[60vh] py-20 px-4 text-center">
+        <div className="max-w-md mx-auto bg-white p-10 border border-neutral-200">
+          <h1 className="text-lg font-extrabold uppercase">Nothing to checkout yet</h1>
+          <p className="text-sm text-neutral-600 mt-2">
+            Add at least one item to your bag before checking out.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('women')}
+            className="mt-6 px-6 py-3 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em]"
+          >
+            Browse products
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-[#f4f4f4] min-h-screen py-8 sm:py-12">
+      <div className={containerWidthClass(settings.pageWidths?.checkout ?? 'full', 'max-w-[1120px]')}>
+        <div className="flex items-center justify-between mb-6">
+          <h1 className="text-xl font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+            Checkout
+          </h1>
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600">
+            <Lock className="w-3.5 h-3.5" />
+            Guest checkout enabled — no account required
+          </span>
+        </div>
+
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Form Column */}
+          <div className="lg:col-span-7 space-y-5">
+            <section className="bg-white border border-neutral-200 p-6 space-y-4">
+              <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                1. Delivery Address
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-bold uppercase text-neutral-700">Full name</span>
+                  <input
+                    required
+                    type="text"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Alex Morgan"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-bold uppercase text-neutral-700">Email address</span>
+                  <input
+                    required
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="alex@example.com"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-bold uppercase text-neutral-700">Street address</span>
+                  <input
+                    required
+                    type="text"
+                    value={address}
+                    onChange={(e) => setAddress(e.target.value)}
+                    placeholder="42 Camden High Street"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold uppercase text-neutral-700">City</span>
+                  <input
+                    required
+                    type="text"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="London"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-bold uppercase text-neutral-700">Postal code</span>
+                  <input
+                    required
+                    type="text"
+                    value={postalCode}
+                    onChange={(e) => setPostalCode(e.target.value)}
+                    placeholder="NW1 0JH"
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm uppercase focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+              </div>
+            </section>
+
+            <section className="bg-white border border-neutral-200 p-6 space-y-3">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                  2. Courier &amp; Delivery Options
+                </h2>
+                <span className="text-[11px] text-neutral-500">
+                  Free standard over {formatMoney(settings.freeDeliveryThreshold, settings.currency)}
+                </span>
+              </div>
+              {availableCouriers.map((courier) => {
+                const selected = selectedCourier?.id === courier.id;
+                const freeEligible =
+                  !courier.supportsExpress && afterDiscount >= settings.freeDeliveryThreshold;
+                return (
+                  <label
+                    key={courier.id}
+                    className={`flex items-center justify-between gap-3 p-4 border cursor-pointer transition-colors ${
+                      selected
+                        ? 'border-neutral-950 bg-neutral-50'
+                        : 'border-neutral-200 hover:border-neutral-400'
+                    }`}
+                  >
+                    <span className="flex items-start gap-3 text-sm">
+                      <input
+                        type="radio"
+                        name="delivery"
+                        checked={selected}
+                        onChange={() => setSelectedCourierId(courier.id)}
+                        className="accent-neutral-950 mt-1"
+                      />
+                      <span>
+                        <span className="font-bold text-neutral-950 flex flex-wrap items-center gap-2">
+                          <span>{courier.name}</span>
+                          {courier.supportsExpress && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-extrabold uppercase bg-sky-100 text-sky-900">
+                              Express
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-xs text-neutral-600 block mt-0.5">
+                          {courier.serviceLevel} · ETA: {courier.etaText}
+                        </span>
+                        <span className="text-[11px] text-neutral-400 block">
+                          Coverage: {courier.regions}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="text-sm font-bold tabular-nums shrink-0">
+                      {freeEligible ? 'Free' : formatMoney(courier.rate, settings.currency)}
+                    </span>
+                  </label>
+                );
+              })}
+            </section>
+
+            <section className="bg-white border border-neutral-200 p-6 space-y-3">
+              <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950 mb-2">
+                3. Payment Method
+              </h2>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('card')}
+                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                    paymentMethod === 'card'
+                      ? 'bg-neutral-950 text-white border-neutral-950'
+                      : 'border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  Debit / Credit Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('paypal')}
+                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                    paymentMethod === 'paypal'
+                      ? 'bg-neutral-950 text-white border-neutral-950'
+                      : 'border-neutral-300 text-neutral-800'
+                  }`}
+                >
+                  PayPal
+                </button>
+              </div>
+              <p className="text-xs text-neutral-500 pt-1">
+                Simulated checkout — no real card details or payment required.
+              </p>
+            </section>
+          </div>
+
+          {/* Right Summary Column */}
+          <aside className="lg:col-span-5 lg:sticky lg:top-[168px] bg-white border border-neutral-200 p-6 space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-neutral-200">
+              <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                {detailedItems.reduce((s, e) => s + e.quantity, 0)} Items
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate('bag')}
+                className="text-xs font-semibold underline underline-offset-4 text-neutral-700 hover:text-neutral-950"
+              >
+                Edit bag
+              </button>
+            </div>
+
+            <div className="space-y-3 max-h-[260px] overflow-y-auto pr-1">
+              {detailedItems.map((entry) => (
+                <div key={entry.key} className="flex gap-3 text-xs">
+                  <div className="w-16 aspect-[3/4] bg-[#f2f2f2] shrink-0 overflow-hidden">
+                    <SmartImage crop={entry.image} alt={entry.product.alt} className="w-full h-full" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-bold text-neutral-950 tabular-nums">
+                      ${(entry.product.price * entry.quantity).toFixed(2)}
+                    </p>
+                    <p className="text-neutral-700 line-clamp-2 mt-0.5">{entry.product.title}</p>
+                    <p className="text-neutral-500 mt-1">
+                      {entry.colourName} · {entry.size.split(' - ')[0]} · Qty {entry.quantity}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="border-t border-neutral-200 pt-4 space-y-2 text-sm tabular-nums">
+              <div className="flex justify-between text-neutral-700">
+                <span>Subtotal</span>
+                <span>${subtotal.toFixed(2)}</span>
+              </div>
+              {discount > 0 && (
+                <div className="flex justify-between text-[#018849] font-semibold">
+                  <span>Promo ({settings.promoCode})</span>
+                  <span>-${discount.toFixed(2)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-neutral-700">
+                <span className="inline-flex items-center gap-1.5">
+                  <Truck className="w-3.5 h-3.5" />
+                  Delivery
+                </span>
+                <span>{shipping === 0 ? 'Free' : `$${shipping.toFixed(2)}`}</span>
+              </div>
+              <div className="flex justify-between pt-3 border-t border-neutral-200 text-base font-extrabold text-neutral-950">
+                <span>Total to pay</span>
+                <span>${total.toFixed(2)}</span>
+              </div>
+            </div>
+
+            <div className="bg-neutral-50 border border-neutral-200 p-3 flex items-start gap-2.5 text-[11px] text-neutral-600">
+              <RotateCcw className="w-4 h-4 text-[#018849] shrink-0 mt-0.5" />
+              <p>
+                <span className="font-bold text-neutral-900">Easy 28-day returns.</span>{' '}
+                Unworn items with original tags can be returned or exchanged from your account dashboard.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full h-12 bg-[#018849] hover:bg-[#006d3a] text-white text-sm font-extrabold uppercase tracking-[0.06em] transition-colors"
+            >
+              Place Order
+            </button>
+          </aside>
+        </form>
+      </div>
+    </div>
+  );
+}

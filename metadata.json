@@ -1,0 +1,6 @@
+{
+  "name": "ASOS",
+  "description": "Fashion storefront featuring Women, Men, new arrivals, seasonal edits, instant search, wishlist, and bag checkout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
