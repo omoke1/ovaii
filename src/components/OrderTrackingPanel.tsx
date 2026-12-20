@@ -23,9 +23,10 @@ export function OrderTrackingPanel({
   const status = normalizeOrderStatus(order.status);
   const currentStep = getOrderStepIndex(status);
 
+  const safeCouriers = couriers ?? INITIAL_COURIERS;
   const matchedCourier =
-    couriers.find((c) => c.id === order.courierId) ??
-    couriers.find(
+    safeCouriers.find((c) => c.id === order.courierId) ??
+    safeCouriers.find(
       (c) => order.courier && c.name.toLowerCase() === order.courier.toLowerCase()
     );
   const carrierTrackingUrl =

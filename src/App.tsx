@@ -1429,7 +1429,7 @@ export default function App() {
       order.items.forEach((item) => {
         const prod = products.find((p) => p.id === item.productId);
         if (!prod) return;
-        const cw = prod.colourways.find((c) => c.name === item.colourName) ?? prod.colourways[0];
+        const cw = prod.colourways?.find((c) => c.name === item.colourName) ?? prod.colourways?.[0];
         handleAddToBag(prod, item.size, cw);
         added += 1;
       });

@@ -123,7 +123,7 @@ export function CheckoutPage({
     .map((item) => {
       const product = products.find((p) => p.id === item.productId);
       if (!product) return null;
-      const cw = product.colourways.find((c) => c.id === item.colourId);
+      const cw = product.colourways?.find((c) => c.id === item.colourId);
       return { ...item, product, image: cw?.image ?? product.image };
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);

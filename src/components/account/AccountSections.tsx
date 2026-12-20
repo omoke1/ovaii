@@ -631,8 +631,9 @@ export function AccountReturnsSection({
   const [orderNumber, setOrderNumber] = useState(
     preselectedOrderNumber || orders[0]?.orderNumber || ''
   );
-  const selectedOrder = orders.find((o) => o.orderNumber === orderNumber) ?? orders[0];
-  const [productId, setProductId] = useState(selectedOrder?.items[0]?.productId ?? '');
+  const safeOrders = orders ?? [];
+  const selectedOrder = safeOrders.find((o) => o.orderNumber === orderNumber) ?? safeOrders[0];
+  const [productId, setProductId] = useState(selectedOrder?.items?.[0]?.productId ?? '');
   const [reason, setReason] = useState(RETURN_REASONS[0]);
   const [notes, setNotes] = useState('');
   const [photoUrl, setPhotoUrl] = useState<string | undefined>(undefined);
@@ -654,7 +655,7 @@ export function AccountReturnsSection({
     e.preventDefault();
     if (!selectedOrder) return;
     const item =
-      selectedOrder.items.find((i) => i.productId === productId) ?? selectedOrder.items[0];
+      selectedOrder?.items?.find((i) => i.productId === productId) ?? selectedOrder?.items?.[0];
     if (!item) return;
 
     const req: ReturnRequest = {
