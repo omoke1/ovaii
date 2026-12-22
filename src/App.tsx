@@ -281,23 +281,23 @@ export default function App() {
       .bootstrap()
       .then((data) => {
         if (!active) return;
-        setDbEngine(data.dbEngine);
-        setResendConfigured(data.resendConfigured);
-        setStripeConfigured(Boolean(data.stripeConfigured));
-        setStripeMode(data.stripeMode ?? 'unconfigured');
-        setProducts(data.products);
-        setCollections(data.collections);
-        setCategories(data.categories);
-        setFeaturedBrands(data.featuredBrands);
-        setBlogPosts(data.blogPosts);
-        setBlogCategories(data.blogCategories);
-        setTopUtilityBar(data.topUtilityBar);
-        setFooterConfig(data.footerConfig);
+        if (data.dbEngine) setDbEngine(data.dbEngine);
+        if (typeof data.resendConfigured === 'boolean') setResendConfigured(data.resendConfigured);
+        if (typeof data.stripeConfigured === 'boolean') setStripeConfigured(data.stripeConfigured);
+        if (data.stripeMode) setStripeMode(data.stripeMode);
+        if (Array.isArray(data.products)) setProducts(data.products);
+        if (Array.isArray(data.collections)) setCollections(data.collections);
+        if (Array.isArray(data.categories)) setCategories(data.categories);
+        if (Array.isArray(data.featuredBrands)) setFeaturedBrands(data.featuredBrands);
+        if (Array.isArray(data.blogPosts)) setBlogPosts(data.blogPosts);
+        if (Array.isArray(data.blogCategories)) setBlogCategories(data.blogCategories);
+        if (data.topUtilityBar) setTopUtilityBar(data.topUtilityBar);
+        if (data.footerConfig) setFooterConfig(data.footerConfig);
         if (data.exitPopupConfig) setExitPopupConfig(data.exitPopupConfig);
-        setStorePages(data.storePages);
-        setCouriers(data.couriers);
-        setSettings(data.settings);
-        setCustomReviews(data.customReviews ?? {});
+        if (Array.isArray(data.storePages)) setStorePages(data.storePages);
+        if (Array.isArray(data.couriers)) setCouriers(data.couriers);
+        if (data.settings && typeof data.settings === 'object') setSettings(data.settings);
+        if (data.customReviews && typeof data.customReviews === 'object') setCustomReviews(data.customReviews);
       })
       .catch(() => {
         // Fallback seeds remain in place if backend is restarting
@@ -397,23 +397,25 @@ export default function App() {
 
   const hydrateAdminWorkspace = useCallback(async () => {
     const data = await api.getAdminBootstrap();
-    setDbEngine(data.dbEngine);
-    setResendConfigured(data.resendConfigured);
-    setStripeConfigured(Boolean(data.stripeConfigured));
-    setStripeMode(data.stripeMode ?? 'unconfigured');
-    setOrders(data.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
-    setReturns(data.returns);
-    setDispatches(data.dispatches);
-    setAnalytics(data.analytics);
-    setDiscounts(data.discounts);
-    setCampaigns(data.campaigns);
-    setBroadcasts(data.broadcasts);
-    setAbandonedCarts(data.abandonedCarts);
-    setActivityLog(data.activityLog);
-    setTeam(data.team);
-    setUsers(data.customers);
-    setEmailTemplates(data.emailTemplates);
-    setNewsletterSubscribers(data.newsletterSubscribers ?? []);
+    if (data.dbEngine) setDbEngine(data.dbEngine);
+    if (typeof data.resendConfigured === 'boolean') setResendConfigured(data.resendConfigured);
+    if (typeof data.stripeConfigured === 'boolean') setStripeConfigured(data.stripeConfigured);
+    if (data.stripeMode) setStripeMode(data.stripeMode);
+    if (Array.isArray(data.orders)) {
+      setOrders(data.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
+    }
+    if (Array.isArray(data.returns)) setReturns(data.returns);
+    if (Array.isArray(data.dispatches)) setDispatches(data.dispatches);
+    if (data.analytics && typeof data.analytics === 'object') setAnalytics(data.analytics);
+    if (Array.isArray(data.discounts)) setDiscounts(data.discounts);
+    if (Array.isArray(data.campaigns)) setCampaigns(data.campaigns);
+    if (Array.isArray(data.broadcasts)) setBroadcasts(data.broadcasts);
+    if (Array.isArray(data.abandonedCarts)) setAbandonedCarts(data.abandonedCarts);
+    if (Array.isArray(data.activityLog)) setActivityLog(data.activityLog);
+    if (Array.isArray(data.team)) setTeam(data.team);
+    if (Array.isArray(data.customers)) setUsers(data.customers);
+    if (Array.isArray(data.emailTemplates)) setEmailTemplates(data.emailTemplates);
+    if (Array.isArray(data.newsletterSubscribers)) setNewsletterSubscribers(data.newsletterSubscribers);
   }, []);
 
   const navigate = useCallback(
@@ -1276,16 +1278,18 @@ export default function App() {
 
   const handleCustomerSignIn = useCallback(
     (payload: CustomerAccountPayload) => {
-      setProfile(payload.profile);
-      setAddresses(payload.addresses);
-      setNotifications(payload.notifications);
-      setOrders(payload.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
-      setReturns(payload.returns);
-      if (payload.savedIds?.length) {
+      if (payload.profile) setProfile(payload.profile);
+      if (Array.isArray(payload.addresses)) setAddresses(payload.addresses);
+      if (Array.isArray(payload.notifications)) setNotifications(payload.notifications);
+      if (Array.isArray(payload.orders)) {
+        setOrders(payload.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
+      }
+      if (Array.isArray(payload.returns)) setReturns(payload.returns);
+      if (Array.isArray(payload.savedIds) && payload.savedIds.length) {
         setSavedIds((prev) => Array.from(new Set([...payload.savedIds, ...prev])));
       }
       setIsSignedIn(true);
-      showToast(`Welcome back, ${payload.profile.name.split(' ')[0] || 'there'}`);
+      showToast(`Welcome back, ${payload.profile?.name?.split(' ')[0] || 'there'}`);
     },
     [showToast]
   );

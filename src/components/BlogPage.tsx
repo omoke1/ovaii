@@ -148,8 +148,9 @@ export function BlogPage({
 
   /* ==================== SINGLE SEO ARTICLE VIEW ==================== */
   if (activePost) {
-    const linkedProducts = activePost.linkedProductIds
-      .map((id) => products.find((p) => p.id === id))
+    const safeProducts = Array.isArray(products) ? products : [];
+    const linkedProducts = (Array.isArray(activePost.linkedProductIds) ? activePost.linkedProductIds : [])
+      .map((id) => safeProducts.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
     const relatedPosts = publishedPosts
       .filter((p) => p.id !== activePost.id)

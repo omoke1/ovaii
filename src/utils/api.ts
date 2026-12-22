@@ -182,9 +182,21 @@ async function apiRequest<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (res.status === 204) {
+    return {} as T;
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.toLowerCase().includes('application/json');
+  const data = isJson
+    ? ((await res.json().catch(() => ({}))) as T & { error?: string })
+    : ({} as T & { error?: string });
+
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  if (!isJson) {
+    throw new Error('API returned HTML instead of JSON. Check your backend API URL.');
   }
   return data;
 }

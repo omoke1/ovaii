@@ -68,8 +68,10 @@ export function SavedPage({
   const [notifiedIds, setNotifiedIds] = useState<string[]>([]);
 
   const savedProducts = useMemo(() => {
-    const list = savedIds
-      .map((id) => products.find((p) => p.id === id))
+    const safeProducts = Array.isArray(products) ? products : [];
+    const safeSavedIds = Array.isArray(savedIds) ? savedIds : [];
+    const list = safeSavedIds
+      .map((id) => safeProducts.find((p) => p.id === id))
       .filter((p): p is Product => Boolean(p));
     if (sortBy === 'price-asc') return [...list].sort((a, b) => a.price - b.price);
     if (sortBy === 'price-desc') return [...list].sort((a, b) => b.price - a.price);
