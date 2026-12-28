@@ -352,11 +352,13 @@ export function HomeView({
               </p>
               <p className="mt-4 text-lg font-extrabold tabular-nums">
                 <span className={skaterTee.originalPrice ? 'text-[#d01345]' : 'text-neutral-950'}>
-                  {skaterTee.originalPrice ? `Now $${skaterTee.price.toFixed(2)}` : `$${skaterTee.price.toFixed(2)}`}
+                  {skaterTee.originalPrice
+                    ? `Now ${formatMoney(skaterTee.price, settings.currency)}`
+                    : formatMoney(skaterTee.price, settings.currency)}
                 </span>
                 {skaterTee.originalPrice && (
                   <span className="ml-2.5 text-sm font-normal text-neutral-500 line-through">
-                    ${skaterTee.originalPrice.toFixed(2)}
+                    {formatMoney(skaterTee.originalPrice, settings.currency)}
                   </span>
                 )}
                 <span className="ml-2 text-xs font-semibold text-neutral-600">
