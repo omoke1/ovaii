@@ -95,7 +95,9 @@ import type {
   ReviewItem,
   StorePageRecord,
   StoreSettings,
+  SupportAssigneeOption,
   SupportInquiry,
+  SupportInquiryStatus,
   TeamMember,
   TopUtilityBarConfig,
 } from './src/types.ts';
@@ -383,6 +385,120 @@ function ensureCustomerFromOrder(
   return created;
 }
 
+function normalizeSupportStatus(raw?: string): SupportInquiryStatus {
+  if (raw === 'In Progress') return 'In Progress';
+  if (raw === 'Waiting on Customer' || raw === 'Replied') return 'Waiting on Customer';
+  if (raw === 'Resolved' || raw === 'Closed') return 'Resolved';
+  return 'Open';
+}
+
+function isSupportResolved(status?: string): boolean {
+  return status === 'Resolved' || status === 'Closed';
+}
+
+function sanitizeSupportForCustomer(inq: SupportInquiry): SupportInquiry {
+  const { accessToken: _tok, ...rest } = inq;
+  return {
+    ...rest,
+    status: normalizeSupportStatus(inq.status),
+    replies: (inq.replies ?? []).filter((r) => !r.isInternal),
+  };
+}
+
+function sanitizeSupportForAdmin(inq: SupportInquiry): SupportInquiry {
+  const { accessToken: _tok, ...rest } = inq;
+  return {
+    ...rest,
+    status: normalizeSupportStatus(inq.status),
+  };
+}
+
+function getActiveSupportAssignees(state: StoreDatabaseState): SupportAssigneeOption[] {
+  return state.team
+    .filter((m) => m.status === 'Active')
+    .map((m) => ({
+      id: m.id,
+      name: m.name,
+      role: normalizeTeamRole(m.role),
+    }));
+}
+
+function addCustomerSupportNotification(
+  state: StoreDatabaseState,
+  email: string,
+  title: string,
+  message: string
+): void {
+  const cust = findCustomerByEmailOrPhone(state, email);
+  if (!cust) return;
+  const list = Array.isArray(cust.notifications) ? cust.notifications : [];
+  cust.notifications = [
+    {
+      id: `notif-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      title,
+      message,
+      type: 'order' as const,
+      timestamp: nowLabel(),
+      read: false,
+    },
+    ...list,
+  ].slice(0, 50);
+}
+
+function escapeHtmlForEmail(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+async function sendSupportResolvedEmail(
+  settings: StoreSettings,
+  inquiry: SupportInquiry,
+  baseUrl?: string
+) {
+  const storeName = settings.storeName || 'OVAII';
+  const safeStore = escapeHtmlForEmail(storeName);
+  const safeName = escapeHtmlForEmail(inquiry.customerName);
+  const safeSubject = escapeHtmlForEmail(inquiry.subject);
+  const ref = inquiry.id.slice(-8).toUpperCase();
+  const publicReplies = (inquiry.replies ?? []).filter((r) => !r.isInternal);
+  const lastAdminReply = [...publicReplies].reverse().find((r) => r.sender === 'admin');
+  const noteHtml = lastAdminReply
+    ? `<div style="border-left:3px solid #111;padding:10px 14px;background:#f7f7f7;margin:16px 0;font-size:13px;line-height:1.55;color:#222">${escapeHtmlForEmail(lastAdminReply.message).replace(/\n/g, '<br/>')}</div>`
+    : '';
+  const accountLink = baseUrl ? `${baseUrl}/account` : '';
+  const ctaHtml = accountLink
+    ? `<p style="margin:22px 0 0"><a href="${escapeHtmlForEmail(accountLink)}" style="display:inline-block;background:#111;color:#fff;text-decoration:none;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;padding:11px 18px">View in Your Account</a></p>`
+    : '';
+  const orderLine = inquiry.orderNumber
+    ? `<p style="font-size:12px;color:#555;margin:4px 0">Order reference: <strong>${escapeHtmlForEmail(inquiry.orderNumber)}</strong></p>`
+    : '';
+
+  return sendEmailViaResend({
+    to: inquiry.email,
+    subject: `Resolved: ${inquiry.subject} [Ref #${ref}]`,
+    storeName,
+    replyTo: settings.storeEmail,
+    text: `Hi ${inquiry.customerName},\n\nYour support conversation "${inquiry.subject}" (Ref #${ref}) has been marked as resolved.${
+      lastAdminReply ? `\n\nLatest response:\n${lastAdminReply.message}` : ''
+    }\n\nNeed anything else? You can reopen the conversation anytime from your ${storeName} account dashboard.\n\n— ${storeName} Customer Care`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#111;border:1px solid #e5e5e5">
+      <p style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.6px;color:#111;margin:0 0 12px">${safeStore} · Support Resolved</p>
+      <h2 style="font-size:18px;margin:0 0 12px;font-weight:800">Your support inquiry has been resolved</h2>
+      <p style="font-size:13px;line-height:1.6;color:#333">Hi ${safeName},</p>
+      <p style="font-size:13px;line-height:1.6;color:#333">Your conversation regarding <strong>${safeSubject}</strong> (Ref <strong>#${ref}</strong>) has been marked as resolved by ${escapeHtmlForEmail(inquiry.resolvedBy || `${storeName} Support`)}.</p>
+      ${orderLine}
+      ${noteHtml}
+      <p style="font-size:12px;line-height:1.55;color:#555">If you still need help, simply sign in to your account Messages tab or reply to reopen the thread.</p>
+      ${ctaHtml}
+      <p style="font-size:11px;color:#777;margin-top:24px;border-top:1px solid #eee;padding-top:14px">— ${safeStore} Customer Care</p>
+    </div>`,
+  });
+}
+
 function buildSafeCustomerAccountPayload(
   state: StoreDatabaseState,
   customerId: string
@@ -394,6 +510,11 @@ function buildSafeCustomerAccountPayload(
   const orders = state.orders.filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits));
   const returns = emailLower
     ? state.returns.filter((r) => (r.email ?? '').trim().toLowerCase() === emailLower)
+    : [];
+  const supportInquiries = emailLower
+    ? (state.supportInquiries ?? [])
+        .filter((i) => (i.email ?? '').trim().toLowerCase() === emailLower)
+        .map(sanitizeSupportForCustomer)
     : [];
   return {
     user: sanitizeCustomerForApi(cust),
@@ -414,6 +535,7 @@ function buildSafeCustomerAccountPayload(
     notifications: cust.notifications ?? [],
     orders,
     returns,
+    supportInquiries,
   };
 }
 
@@ -2969,7 +3091,11 @@ async function startServer(): Promise<void> {
       customers: canSeeOrders ? state.customers.map(sanitizeCustomerForApi) : [],
       emailTemplates: state.emailTemplates,
       newsletterSubscribers: canSeeMarketing ? state.newsletterSubscribers : [],
-      supportInquiries: canSeeOrders ? (state.supportInquiries ?? []) : [],
+      supportInquiries: (canSeeOrders
+        ? (state.supportInquiries ?? [])
+        : (state.supportInquiries ?? []).filter((i) => i.assignedToId === req.authUser!.sub)
+      ).map(sanitizeSupportForAdmin),
+      supportAssignees: getActiveSupportAssignees(state),
       dropWaitlist: canSeeMarketing ? (state.dropWaitlist ?? []) : [],
     });
   });
@@ -4633,14 +4759,6 @@ async function startServer(): Promise<void> {
 
   // ==================== VISUAL IMAGE SEARCH (GEMINI) ====================
 
-  const escapeHtmlForEmail = (str: string): string =>
-    str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-
   const sanitizeSafeImageUrl = (raw?: string): string => {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) return '';
@@ -5083,7 +5201,68 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, count: lowItems.length, threshold, emailDelivery });
   });
 
-  // ==================== CUSTOMER SUPPORT INBOX ====================
+  // ==================== CUSTOMER SUPPORT INBOX (TWO-WAY LIVE + TEAM ASSIGNMENT) ====================
+
+  function resolveOptionalCustomerFromReq(req: Request, state: StoreDatabaseState) {
+    const token = extractBearerToken(req);
+    if (!token) return null;
+    const payload = verifyAuthToken(token);
+    if (!payload || payload.kind !== 'customer') return null;
+    const cust = state.customers.find(
+      (c) =>
+        c.id === payload.sub &&
+        c.status !== 'Suspended' &&
+        (c.tokenVersion ?? 0) === (payload.ver ?? 0)
+    );
+    return cust ?? null;
+  }
+
+  function parseSupportGuestTokens(rawHeader: unknown): Record<string, string> {
+    if (typeof rawHeader !== 'string' || !rawHeader.trim()) return {};
+    try {
+      const parsed = JSON.parse(rawHeader);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+          out[k] = v.trim();
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  function customerCanAccessInquiry(
+    req: Request,
+    state: StoreDatabaseState,
+    inq: SupportInquiry
+  ): boolean {
+    const signedCustomer = resolveOptionalCustomerFromReq(req, state);
+    if (
+      signedCustomer &&
+      (signedCustomer.email ?? '').trim().toLowerCase() === (inq.email ?? '').trim().toLowerCase()
+    ) {
+      return true;
+    }
+    const singleToken = String(req.headers['x-support-token'] ?? '').trim();
+    if (singleToken && inq.accessToken && constantTimeStringEqual(singleToken, inq.accessToken)) {
+      return true;
+    }
+    const tokenMap = parseSupportGuestTokens(req.headers['x-support-tokens']);
+    const mapped = tokenMap[inq.id];
+    if (mapped && inq.accessToken && constantTimeStringEqual(mapped, inq.accessToken)) {
+      return true;
+    }
+    return false;
+  }
+
+  function staffCanAccessSupportInquiry(req: AuthenticatedRequest, inq: SupportInquiry): boolean {
+    const role = req.authUser?.role ?? 'Manager';
+    if (role === 'Admin' || role === 'Manager' || role === 'Order Manager') return true;
+    return inq.assignedToId === req.authUser?.sub;
+  }
 
   app.post('/api/support/inquiries', supportLimiter, async (req: Request, res: Response) => {
     const customerName = String(req.body?.customerName ?? '').trim().slice(0, 120);
@@ -5097,8 +5276,10 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const accessToken = crypto.randomBytes(16).toString('hex');
     const inquiry = await mutateStoreState((state) => {
       const nowIso = new Date().toISOString();
+      const nowText = nowLabel();
       const next: SupportInquiry = {
         id: `sup-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         orderNumber: orderNumber || undefined,
@@ -5107,96 +5288,408 @@ async function startServer(): Promise<void> {
         subject,
         message,
         status: 'Open',
-        createdAt: nowLabel(),
+        createdAt: nowText,
         createdAtIso: nowIso,
+        updatedAt: nowText,
+        updatedAtIso: nowIso,
+        unreadForAdmin: true,
+        unreadForCustomer: false,
+        accessToken,
         replies: [
           {
             id: `rep-${Date.now()}`,
             sender: 'customer',
             authorName: customerName,
             message,
-            sentAt: nowLabel(),
+            sentAt: nowText,
+            sentAtIso: nowIso,
           },
         ],
       };
       state.supportInquiries = [next, ...(state.supportInquiries ?? [])].slice(0, 500);
+      appendActivity(state, `New support chat "${subject}" from ${customerName}`, 'support', customerName);
       return next;
     });
 
-    res.status(201).json({ ok: true, inquiryId: inquiry.id });
+    res.status(201).json({
+      ok: true,
+      inquiryId: inquiry.id,
+      accessToken,
+      inquiry: sanitizeSupportForCustomer(inquiry),
+    });
   });
 
-  app.get('/api/admin/support', requireOrdersRole, async (_req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/support/inquiries', async (req: Request, res: Response) => {
     const state = await loadStoreState();
-    res.json({ supportInquiries: state.supportInquiries ?? [] });
-  });
+    const signedCustomer = resolveOptionalCustomerFromReq(req, state);
+    const customerEmail = (signedCustomer?.email ?? '').trim().toLowerCase();
+    const tokenMap = parseSupportGuestTokens(req.headers['x-support-tokens']);
 
-  app.patch('/api/admin/support/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
-    const statusRaw = String(req.body?.status ?? '');
-    if (statusRaw !== 'Open' && statusRaw !== 'Replied' && statusRaw !== 'Closed') {
-      res.status(400).json({ error: 'Invalid status.' });
+    if (!customerEmail && Object.keys(tokenMap).length === 0) {
+      res.json({ supportInquiries: [] });
       return;
     }
-    const updated = await mutateStoreState((state) => {
-      const list = state.supportInquiries ?? [];
-      const item = list.find((i) => i.id === req.params.id);
-      if (!item) return null;
-      item.status = statusRaw;
-      appendActivity(state, `Marked inquiry from ${item.customerName} as ${statusRaw}`, 'support', req.authUser!.name);
-      return item;
+
+    const matching = (state.supportInquiries ?? [])
+      .filter((inq) => {
+        if (customerEmail && (inq.email ?? '').trim().toLowerCase() === customerEmail) return true;
+        const tok = tokenMap[inq.id];
+        return Boolean(tok && inq.accessToken && constantTimeStringEqual(tok, inq.accessToken));
+      })
+      .map(sanitizeSupportForCustomer)
+      .sort((a, b) =>
+        (b.updatedAtIso ?? b.createdAtIso).localeCompare(a.updatedAtIso ?? a.createdAtIso)
+      );
+
+    res.json({ supportInquiries: matching });
+  });
+
+  app.get('/api/support/inquiries/:id', async (req: Request, res: Response) => {
+    const markRead = req.query.markRead === '1' || req.query.markRead === 'true';
+    const state = await loadStoreState();
+    const found = (state.supportInquiries ?? []).find((i) => i.id === req.params.id);
+    if (!found || !customerCanAccessInquiry(req, state, found)) {
+      res.status(404).json({ error: 'Support conversation not found.' });
+      return;
+    }
+
+    if (markRead && found.unreadForCustomer) {
+      const updated = await mutateStoreState((s) => {
+        const target = (s.supportInquiries ?? []).find((i) => i.id === req.params.id);
+        if (!target) return null;
+        target.unreadForCustomer = false;
+        return sanitizeSupportForCustomer(target);
+      });
+      if (updated) {
+        res.json({ inquiry: updated });
+        return;
+      }
+    }
+
+    res.json({ inquiry: sanitizeSupportForCustomer(found) });
+  });
+
+  app.post('/api/support/inquiries/:id/reply', supportLimiter, async (req: Request, res: Response) => {
+    const message = String(req.body?.message ?? '').trim().slice(0, 2000);
+    const reopen = Boolean(req.body?.reopen);
+    if (!message) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+
+    const result = await mutateStoreState((state) => {
+      const item = (state.supportInquiries ?? []).find((i) => i.id === req.params.id);
+      if (!item || !customerCanAccessInquiry(req, state, item)) {
+        return { errorStatus: 404 as const, error: 'Support conversation not found.' };
+      }
+      if (isSupportResolved(item.status) && !reopen) {
+        return {
+          errorStatus: 400 as const,
+          error: 'This conversation is marked resolved. Reopen it to send another message.',
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const nowText = nowLabel();
+      item.replies = [
+        ...(item.replies ?? []),
+        {
+          id: `rep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          sender: 'customer',
+          authorName: item.customerName,
+          message,
+          sentAt: nowText,
+          sentAtIso: nowIso,
+        },
+      ];
+      item.status = item.assignedToId ? 'In Progress' : 'Open';
+      item.resolvedAt = undefined;
+      item.resolvedBy = undefined;
+      item.unreadForAdmin = true;
+      item.unreadForCustomer = false;
+      item.updatedAt = nowText;
+      item.updatedAtIso = nowIso;
+      appendActivity(state, `Customer reply on "${item.subject}"`, 'support', item.customerName);
+      return { inquiry: sanitizeSupportForCustomer(item) };
     });
+
+    if ('errorStatus' in result && result.errorStatus) {
+      res.status(result.errorStatus).json({ error: result.error });
+      return;
+    }
+    res.json({ inquiry: (result as { inquiry: SupportInquiry }).inquiry });
+  });
+
+  app.post('/api/support/inquiries/:id/reopen', supportLimiter, async (req: Request, res: Response) => {
+    const updated = await mutateStoreState((state) => {
+      const item = (state.supportInquiries ?? []).find((i) => i.id === req.params.id);
+      if (!item || !customerCanAccessInquiry(req, state, item)) return null;
+      const nowIso = new Date().toISOString();
+      const nowText = nowLabel();
+      item.status = item.assignedToId ? 'In Progress' : 'Open';
+      item.resolvedAt = undefined;
+      item.resolvedBy = undefined;
+      item.satisfaction = null;
+      item.unreadForAdmin = true;
+      item.updatedAt = nowText;
+      item.updatedAtIso = nowIso;
+      appendActivity(state, `Customer reopened chat "${item.subject}"`, 'support', item.customerName);
+      return sanitizeSupportForCustomer(item);
+    });
+
     if (!updated) {
-      res.status(404).json({ error: 'Support inquiry not found.' });
+      res.status(404).json({ error: 'Support conversation not found.' });
       return;
     }
     res.json({ inquiry: updated });
   });
 
-  app.post('/api/admin/support/:id/reply', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/support/inquiries/:id/feedback', supportLimiter, async (req: Request, res: Response) => {
+    const rating = req.body?.rating;
+    if (rating !== 'helpful' && rating !== 'needs_help') {
+      res.status(400).json({ error: 'Invalid feedback rating.' });
+      return;
+    }
+    const updated = await mutateStoreState((state) => {
+      const item = (state.supportInquiries ?? []).find((i) => i.id === req.params.id);
+      if (!item || !customerCanAccessInquiry(req, state, item)) return null;
+      item.satisfaction = rating;
+      return sanitizeSupportForCustomer(item);
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Support conversation not found.' });
+      return;
+    }
+    res.json({ inquiry: updated });
+  });
+
+  app.get('/api/admin/support', requireStaff, async (req: AuthenticatedRequest, res: Response) => {
+    const state = await loadStoreState();
+    const role = req.authUser?.role ?? 'Manager';
+    const canSeeAll = role === 'Admin' || role === 'Manager' || role === 'Order Manager';
+    const list = (state.supportInquiries ?? [])
+      .filter((i) => canSeeAll || i.assignedToId === req.authUser!.sub)
+      .map(sanitizeSupportForAdmin);
+    res.json({
+      supportInquiries: list,
+      assignees: getActiveSupportAssignees(state),
+    });
+  });
+
+  app.patch('/api/admin/support/:id', requireStaff, async (req: AuthenticatedRequest, res: Response) => {
+    const rawStatus = req.body?.status !== undefined ? String(req.body.status) : undefined;
+    const validStatuses: SupportInquiryStatus[] = [
+      'Open',
+      'In Progress',
+      'Waiting on Customer',
+      'Resolved',
+      'Replied',
+      'Closed',
+    ];
+    if (rawStatus !== undefined && !validStatuses.includes(rawStatus as SupportInquiryStatus)) {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const hasAssignedField = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'assignedToId');
+    const requestedAssigneeId =
+      req.body?.assignedToId === null || req.body?.assignedToId === ''
+        ? null
+        : typeof req.body?.assignedToId === 'string'
+          ? req.body.assignedToId.trim()
+          : undefined;
+    const markRead = req.body?.markRead === true;
+
+    const outcome = await mutateStoreState((state) => {
+      const list = state.supportInquiries ?? [];
+      const item = list.find((i) => i.id === req.params.id);
+      if (!item || !staffCanAccessSupportInquiry(req, item)) return null;
+
+      const nowIso = new Date().toISOString();
+      const nowText = nowLabel();
+      let resolvedNow = false;
+
+      if (hasAssignedField) {
+        if (requestedAssigneeId === null) {
+          item.assignedToId = undefined;
+          item.assignedToName = undefined;
+          item.assignedToRole = undefined;
+          appendActivity(state, `Unassigned chat "${item.subject}"`, 'support', req.authUser!.name);
+        } else if (requestedAssigneeId) {
+          const member = state.team.find((m) => m.id === requestedAssigneeId && m.status === 'Active');
+          if (member) {
+            item.assignedToId = member.id;
+            item.assignedToName = member.name;
+            item.assignedToRole = normalizeTeamRole(member.role);
+            if (normalizeSupportStatus(item.status) === 'Open' && !rawStatus) {
+              item.status = 'In Progress';
+            }
+            appendActivity(
+              state,
+              `Assigned chat "${item.subject}" to ${member.name}`,
+              'support',
+              req.authUser!.name
+            );
+          }
+        }
+      }
+
+      if (rawStatus !== undefined) {
+        const nextNormalized = normalizeSupportStatus(rawStatus);
+        const wasResolved = isSupportResolved(item.status);
+        item.status = nextNormalized;
+        if (nextNormalized === 'Resolved' && !wasResolved) {
+          resolvedNow = true;
+          item.resolvedAt = nowText;
+          item.resolvedBy = req.authUser!.name;
+          item.unreadForAdmin = false;
+          item.unreadForCustomer = true;
+          addCustomerSupportNotification(
+            state,
+            item.email,
+            `Support chat resolved: ${item.subject}`,
+            `Your conversation (Ref #${item.id.slice(-8).toUpperCase()}) was marked resolved by ${req.authUser!.name}.`
+          );
+          appendActivity(
+            state,
+            `Resolved support inquiry "${item.subject}"`,
+            'support',
+            req.authUser!.name
+          );
+        } else {
+          if (nextNormalized !== 'Resolved') {
+            item.resolvedAt = undefined;
+            item.resolvedBy = undefined;
+          }
+          appendActivity(
+            state,
+            `Updated support chat "${item.subject}" to ${nextNormalized}`,
+            'support',
+            req.authUser!.name
+          );
+        }
+      }
+
+      if (markRead) {
+        item.unreadForAdmin = false;
+      }
+
+      item.updatedAt = nowText;
+      item.updatedAtIso = nowIso;
+      return {
+        inquiry: sanitizeSupportForAdmin(item),
+        resolvedNow,
+        settings: state.settings,
+      };
+    });
+
+    if (!outcome) {
+      res.status(404).json({ error: 'Support inquiry not found.' });
+      return;
+    }
+
+    let emailDelivery: { sent: boolean; provider: 'resend' | 'unconfigured'; error?: string } | undefined;
+    if (outcome.resolvedNow) {
+      let baseUrl: string | undefined;
+      try {
+        baseUrl = getAppBaseUrl(req);
+      } catch {}
+      emailDelivery = await sendSupportResolvedEmail(outcome.settings, outcome.inquiry, baseUrl);
+    }
+
+    res.json({ inquiry: outcome.inquiry, ...(emailDelivery ? { emailDelivery } : {}) });
+  });
+
+  app.post('/api/admin/support/:id/reply', requireStaff, async (req: AuthenticatedRequest, res: Response) => {
     const message = String(req.body?.message ?? '').trim().slice(0, 3000);
+    const isInternal = Boolean(req.body?.isInternal);
+    const rawNextStatus = req.body?.nextStatus !== undefined ? String(req.body.nextStatus) : undefined;
     if (!message) {
       res.status(400).json({ error: 'Reply message is required.' });
       return;
     }
+
     const updated = await mutateStoreState((state) => {
       const list = state.supportInquiries ?? [];
       const item = list.find((i) => i.id === req.params.id);
-      if (!item) return null;
+      if (!item || !staffCanAccessSupportInquiry(req, item)) return null;
+
+      const nowIso = new Date().toISOString();
+      const nowText = nowLabel();
+
       item.replies = [
-        ...item.replies,
+        ...(item.replies ?? []),
         {
           id: `rep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
           sender: 'admin',
           authorName: req.authUser!.name,
           message,
-          sentAt: nowLabel(),
+          sentAt: nowText,
+          sentAtIso: nowIso,
+          ...(isInternal ? { isInternal: true } : {}),
         },
       ];
-      item.status = 'Replied';
-      appendActivity(state, `Replied to support inquiry "${item.subject}"`, 'support', req.authUser!.name);
-      return { item, settings: state.settings };
+
+      let resolvedNow = false;
+      if (!isInternal) {
+        if (!item.assignedToId) {
+          const selfMember = state.team.find((m) => m.id === req.authUser!.sub && m.status === 'Active');
+          item.assignedToId = req.authUser!.sub;
+          item.assignedToName = req.authUser!.name;
+          item.assignedToRole = normalizeTeamRole(selfMember?.role ?? req.authUser!.role ?? 'Manager');
+        }
+        const targetStatus = rawNextStatus
+          ? normalizeSupportStatus(rawNextStatus)
+          : 'Waiting on Customer';
+        const wasResolved = isSupportResolved(item.status);
+        item.status = targetStatus;
+        item.unreadForAdmin = false;
+        item.unreadForCustomer = true;
+
+        if (targetStatus === 'Resolved' && !wasResolved) {
+          resolvedNow = true;
+          item.resolvedAt = nowText;
+          item.resolvedBy = req.authUser!.name;
+          addCustomerSupportNotification(
+            state,
+            item.email,
+            `Support chat resolved: ${item.subject}`,
+            `${req.authUser!.name} replied and resolved "${item.subject}".`
+          );
+        } else {
+          addCustomerSupportNotification(
+            state,
+            item.email,
+            `New support reply: ${item.subject}`,
+            `${req.authUser!.name}: ${message.slice(0, 110)}${message.length > 110 ? '...' : ''}`
+          );
+        }
+        appendActivity(state, `Replied in chat "${item.subject}"`, 'support', req.authUser!.name);
+      } else {
+        appendActivity(state, `Added team note on "${item.subject}"`, 'support', req.authUser!.name);
+      }
+
+      item.updatedAt = nowText;
+      item.updatedAtIso = nowIso;
+      return { inquiry: sanitizeSupportForAdmin(item), resolvedNow, settings: state.settings };
     });
+
     if (!updated) {
       res.status(404).json({ error: 'Support inquiry not found.' });
       return;
     }
 
-    const safeStore = escapeHtmlForEmail(updated.settings.storeName || 'OVAII');
-    const safeName = escapeHtmlForEmail(updated.item.customerName);
-    const safeBody = escapeHtmlForEmail(message).replace(/\n/g, '<br/>');
-    const orderLine = updated.item.orderNumber
-      ? `<p style="font-size:12px;color:#555">Order reference: <strong>${escapeHtmlForEmail(updated.item.orderNumber)}</strong></p>`
-      : '';
-    const emailDelivery = await sendEmailViaResend({
-      to: updated.item.email,
-      subject: `Re: ${updated.item.subject}`,
-      storeName: updated.settings.storeName,
-      replyTo: updated.settings.storeEmail,
-      text: `Hi ${updated.item.customerName},\n\n${message}\n\n— ${updated.settings.storeName || 'OVAII'} Support`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#111"><p style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#666">${safeStore} · Customer Support</p><p style="font-size:14px">Hi ${safeName},</p>${orderLine}<div style="font-size:14px;line-height:1.6;color:#222;margin:14px 0">${safeBody}</div><p style="font-size:12px;color:#666;margin-top:24px">— ${safeStore} Support Team</p></div>`,
-    });
+    let emailDelivery: { sent: boolean; provider: 'resend' | 'unconfigured'; error?: string } = {
+      sent: false,
+      provider: isResendConfigured() ? 'resend' : 'unconfigured',
+    };
+    if (!isInternal && updated.resolvedNow) {
+      let baseUrl: string | undefined;
+      try {
+        baseUrl = getAppBaseUrl(req);
+      } catch {}
+      emailDelivery = await sendSupportResolvedEmail(updated.settings, updated.inquiry, baseUrl);
+    }
 
-    res.json({ inquiry: updated.item, emailDelivery });
+    res.json({ inquiry: updated.inquiry, emailDelivery });
   });
 
   app.delete('/api/admin/support/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronDown, Heart, RefreshCw, Share2, Smartphone, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Heart, RefreshCw, Share2, ShoppingBag, Smartphone, Trash2, X } from 'lucide-react';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import { getComplementaryMatches } from '../utils/pairing';
 import type { Colourway, Product, RoutePath, StoreSettings } from '../types';
@@ -15,6 +15,7 @@ interface SavedPageProps {
   onRemove: (productId: string) => void;
   onSaveMany?: (productIds: string[]) => void;
   onMoveToBag: (product: Product, size: string, colour: Colourway) => void;
+  onMoveAllToBag?: (items: Array<{ product: Product; size: string; colour: Colourway }>) => void;
   onSelectProduct: (product: Product) => void;
   onNotifyRestock?: (productTitle: string, productId?: string, size?: string, email?: string) => void;
   onNavigate: (route: RoutePath) => void;
@@ -31,6 +32,7 @@ export function SavedPage({
   onRemove,
   onSaveMany,
   onMoveToBag,
+  onMoveAllToBag,
   onSelectProduct,
   onNotifyRestock,
   onNavigate,
@@ -95,6 +97,30 @@ export function SavedPage({
     if (sortBy === 'price-desc') return [...list].sort((a, b) => b.price - a.price);
     return list;
   }, [savedIds, products, sortBy]);
+
+  const inStockSavedEntries = useMemo(
+    () =>
+      savedProducts
+        .filter((p) => p.stock > 0)
+        .map((p) => ({
+          product: p,
+          size: sizeSelections[p.id] ?? p.sizes[0] ?? 'One Size',
+          colour: p.colourways[0],
+        }))
+        .filter((entry) => Boolean(entry.colour)),
+    [savedProducts, sizeSelections]
+  );
+
+  const handleAddAllToBag = () => {
+    if (inStockSavedEntries.length === 0) return;
+    if (onMoveAllToBag) {
+      onMoveAllToBag(inStockSavedEntries);
+    } else {
+      inStockSavedEntries.forEach((entry) => {
+        onMoveToBag(entry.product, entry.size, entry.colour);
+      });
+    }
+  };
 
   const savedFitMatches = useMemo(() => {
     if (!(settings.enableFitPairing ?? true) || savedProducts.length === 0) return [];
@@ -230,7 +256,17 @@ export function SavedPage({
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-neutral-700 pointer-events-none -ml-4" />
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                {inStockSavedEntries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleAddAllToBag}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 bg-neutral-950 hover:bg-neutral-800 text-white text-[11px] font-extrabold uppercase tracking-[0.06em] transition-colors cursor-pointer"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>Add all to bag ({inStockSavedEntries.length})</span>
+                  </button>
+                )}
                 {settings.enableShareWishlist !== false && (
                   <button
                     type="button"

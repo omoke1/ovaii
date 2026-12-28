@@ -31,7 +31,9 @@ import type {
   ReviewItem,
   StorePageRecord,
   StoreSettings,
+  SupportAssigneeOption,
   SupportInquiry,
+  SupportInquiryStatus,
   TeamMember,
   TopUtilityBarConfig,
 } from '../types';
@@ -100,6 +102,7 @@ export interface AdminBootstrapResponse {
   emailTemplates: EmailTemplateRecord[];
   newsletterSubscribers: NewsletterSubscriber[];
   supportInquiries?: SupportInquiry[];
+  supportAssignees?: SupportAssigneeOption[];
   dropWaitlist?: DropWaitlistRecord[];
 }
 
@@ -112,6 +115,7 @@ export interface CustomerAccountPayload {
   notifications: CustomerNotification[];
   orders: OrderRecord[];
   returns: ReturnRequest[];
+  supportInquiries?: SupportInquiry[];
 }
 
 export interface EmailDeliveryResult {
@@ -163,16 +167,48 @@ export function getCustomerToken(): string | null {
   return customerTokenMemory;
 }
 
+const SUPPORT_TOKENS_KEY = 'ovaii_support_tokens_v1';
+
+export function getSupportGuestTokens(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SUPPORT_TOKENS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof k === 'string' && typeof v === 'string' && v.trim()) {
+        clean[k] = v.trim();
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSupportGuestToken(inquiryId: string, token: string): void {
+  if (!inquiryId || !token) return;
+  try {
+    const curr = getSupportGuestTokens();
+    curr[inquiryId] = token;
+    // Keep up to most recent 25 conversations in browser storage
+    const entries = Object.entries(curr).slice(-25);
+    localStorage.setItem(SUPPORT_TOKENS_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {}
+}
+
 async function apiRequest<T>(
   url: string,
   options: {
     method?: string;
     body?: unknown;
     auth?: 'admin' | 'customer' | 'none';
+    headers?: Record<string, string>;
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, auth = 'none' } = options;
-  const headers: Record<string, string> = {};
+  const { method = 'GET', body, auth = 'none', headers: customHeaders } = options;
+  const headers: Record<string, string> = { ...(customHeaders ?? {}) };
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -890,38 +926,159 @@ export const api = {
       auth: 'admin',
     }),
 
-  // Customer Support Inquiries
-  submitSupportInquiry: (payload: {
+  // Customer Support Inquiries (Two-way Live Thread + Assignment + Resolution Email)
+  submitSupportInquiry: async (payload: {
     customerName: string;
     email: string;
     subject: string;
     message: string;
     orderNumber?: string;
-  }) =>
-    apiRequest<{ ok: boolean; inquiryId: string }>('/api/support/inquiries', {
+  }) => {
+    const res = await apiRequest<{
+      ok: boolean;
+      inquiryId: string;
+      accessToken?: string;
+      inquiry?: SupportInquiry;
+    }>('/api/support/inquiries', {
       method: 'POST',
       body: payload,
-    }),
+    });
+    if (res.inquiryId && res.accessToken) {
+      saveSupportGuestToken(res.inquiryId, res.accessToken);
+    }
+    return res;
+  },
+
+  getCustomerSupportInquiries: (guestTokens?: Record<string, string>) => {
+    const tokens = guestTokens ?? getSupportGuestTokens();
+    const hasTokens = Object.keys(tokens).length > 0;
+    return apiRequest<{ supportInquiries: SupportInquiry[] }>('/api/support/inquiries', {
+      auth: customerTokenMemory ? 'customer' : 'none',
+      headers: hasTokens ? { 'x-support-tokens': JSON.stringify(tokens) } : undefined,
+    });
+  },
+
+  getCustomerSupportInquiry: (
+    id: string,
+    opts?: { markRead?: boolean; guestToken?: string }
+  ) => {
+    const qs = opts?.markRead ? '?markRead=1' : '';
+    const tokens = getSupportGuestTokens();
+    const headers: Record<string, string> = {};
+    if (opts?.guestToken) headers['x-support-token'] = opts.guestToken;
+    else if (tokens[id]) headers['x-support-token'] = tokens[id];
+    else if (Object.keys(tokens).length > 0) headers['x-support-tokens'] = JSON.stringify(tokens);
+    return apiRequest<{ inquiry: SupportInquiry }>(
+      `/api/support/inquiries/${encodeURIComponent(id)}${qs}`,
+      {
+        auth: customerTokenMemory ? 'customer' : 'none',
+        headers,
+      }
+    );
+  },
+
+  replyCustomerSupportInquiry: (
+    id: string,
+    message: string,
+    opts?: { reopen?: boolean; guestToken?: string }
+  ) => {
+    const tokens = getSupportGuestTokens();
+    const headers: Record<string, string> = {};
+    if (opts?.guestToken) headers['x-support-token'] = opts.guestToken;
+    else if (tokens[id]) headers['x-support-token'] = tokens[id];
+    else if (Object.keys(tokens).length > 0) headers['x-support-tokens'] = JSON.stringify(tokens);
+    return apiRequest<{ inquiry: SupportInquiry }>(
+      `/api/support/inquiries/${encodeURIComponent(id)}/reply`,
+      {
+        method: 'POST',
+        body: { message, reopen: Boolean(opts?.reopen) },
+        auth: customerTokenMemory ? 'customer' : 'none',
+        headers,
+      }
+    );
+  },
+
+  reopenCustomerSupportInquiry: (id: string, guestToken?: string) => {
+    const tokens = getSupportGuestTokens();
+    const headers: Record<string, string> = {};
+    if (guestToken) headers['x-support-token'] = guestToken;
+    else if (tokens[id]) headers['x-support-token'] = tokens[id];
+    else if (Object.keys(tokens).length > 0) headers['x-support-tokens'] = JSON.stringify(tokens);
+    return apiRequest<{ inquiry: SupportInquiry }>(
+      `/api/support/inquiries/${encodeURIComponent(id)}/reopen`,
+      {
+        method: 'POST',
+        auth: customerTokenMemory ? 'customer' : 'none',
+        headers,
+      }
+    );
+  },
+
+  feedbackCustomerSupportInquiry: (
+    id: string,
+    rating: 'helpful' | 'needs_help',
+    guestToken?: string
+  ) => {
+    const tokens = getSupportGuestTokens();
+    const headers: Record<string, string> = {};
+    if (guestToken) headers['x-support-token'] = guestToken;
+    else if (tokens[id]) headers['x-support-token'] = tokens[id];
+    else if (Object.keys(tokens).length > 0) headers['x-support-tokens'] = JSON.stringify(tokens);
+    return apiRequest<{ inquiry: SupportInquiry }>(
+      `/api/support/inquiries/${encodeURIComponent(id)}/feedback`,
+      {
+        method: 'POST',
+        body: { rating },
+        auth: customerTokenMemory ? 'customer' : 'none',
+        headers,
+      }
+    );
+  },
 
   getAdminSupportInquiries: () =>
-    apiRequest<{ supportInquiries: SupportInquiry[] }>('/api/admin/support', {
-      auth: 'admin',
-    }),
+    apiRequest<{ supportInquiries: SupportInquiry[]; assignees: SupportAssigneeOption[] }>(
+      '/api/admin/support',
+      { auth: 'admin' }
+    ),
+
+  updateAdminSupportInquiry: (
+    id: string,
+    patch: { status?: SupportInquiryStatus; assignedToId?: string | null; markRead?: boolean }
+  ) =>
+    apiRequest<{ inquiry: SupportInquiry; emailDelivery?: EmailDeliveryResult }>(
+      `/api/admin/support/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: patch,
+        auth: 'admin',
+      }
+    ),
 
   updateSupportInquiryStatus: (id: string, status: SupportInquiry['status']) =>
-    apiRequest<{ inquiry: SupportInquiry }>(`/api/admin/support/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: { status },
-      auth: 'admin',
-    }),
+    apiRequest<{ inquiry: SupportInquiry; emailDelivery?: EmailDeliveryResult }>(
+      `/api/admin/support/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: { status },
+        auth: 'admin',
+      }
+    ),
 
-  replySupportInquiry: (id: string, message: string) =>
+  replySupportInquiry: (
+    id: string,
+    message: string,
+    opts?: { isInternal?: boolean; nextStatus?: SupportInquiryStatus }
+  ) =>
     apiRequest<{
       inquiry: SupportInquiry;
       emailDelivery: EmailDeliveryResult;
     }>(`/api/admin/support/${encodeURIComponent(id)}/reply`, {
       method: 'POST',
-      body: { message },
+      body: {
+        message,
+        ...(opts?.isInternal ? { isInternal: true } : {}),
+        ...(opts?.nextStatus ? { nextStatus: opts.nextStatus } : {}),
+      },
       auth: 'admin',
     }),
 

@@ -338,12 +338,28 @@ export interface LookbookItem {
   status: 'Active' | 'Hidden';
 }
 
+export type SupportInquiryStatus =
+  | 'Open'
+  | 'In Progress'
+  | 'Waiting on Customer'
+  | 'Resolved'
+  | 'Replied'
+  | 'Closed';
+
+export interface SupportAssigneeOption {
+  id: string;
+  name: string;
+  role: TeamRole;
+}
+
 export interface SupportInquiryReply {
   id: string;
   sender: 'customer' | 'admin';
   authorName: string;
   message: string;
   sentAt: string;
+  sentAtIso?: string;
+  isInternal?: boolean;
 }
 
 export interface SupportInquiry {
@@ -353,9 +369,20 @@ export interface SupportInquiry {
   email: string;
   subject: string;
   message: string;
-  status: 'Open' | 'Replied' | 'Closed';
+  status: SupportInquiryStatus;
   createdAt: string;
   createdAtIso: string;
+  updatedAt?: string;
+  updatedAtIso?: string;
+  assignedToId?: string;
+  assignedToName?: string;
+  assignedToRole?: TeamRole;
+  unreadForCustomer?: boolean;
+  unreadForAdmin?: boolean;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  satisfaction?: 'helpful' | 'needs_help' | null;
+  accessToken?: string;
   replies: SupportInquiryReply[];
 }
 

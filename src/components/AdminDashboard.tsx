@@ -95,6 +95,7 @@ import type {
   RoutePath,
   StorePageRecord,
   StoreSettings,
+  SupportAssigneeOption,
   SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
@@ -220,6 +221,7 @@ interface AdminDashboardProps {
   lookbooks?: LookbookItem[];
   onLookbooksChange?: (next: LookbookItem[]) => void;
   supportInquiries?: SupportInquiry[];
+  supportAssignees?: SupportAssigneeOption[];
   onSupportInquiriesChange?: (next: SupportInquiry[]) => void;
   dropWaitlist?: DropWaitlistRecord[];
   onDropWaitlistChange?: (next: DropWaitlistRecord[]) => void;
@@ -352,6 +354,7 @@ export function AdminDashboard({
   lookbooks = [],
   onLookbooksChange = () => {},
   supportInquiries = [],
+  supportAssignees = [],
   onSupportInquiriesChange = () => {},
   dropWaitlist = [],
   onDropWaitlistChange = () => {},
@@ -558,6 +561,26 @@ export function AdminDashboard({
         return s === 'Pending payment' || s === 'Processing';
       }),
     [orders]
+  );
+
+  const unreadSupportCount = useMemo(
+    () => supportInquiries.filter((i) => i.unreadForAdmin || i.status === 'Open').length,
+    [supportInquiries]
+  );
+
+  const resolvedAssignees = useMemo<SupportAssigneeOption[]>(() => {
+    if (supportAssignees.length > 0) return supportAssignees;
+    return team
+      .filter((m) => m.status === 'Active')
+      .map((m) => ({ id: m.id, name: m.name, role: m.role }));
+  }, [supportAssignees, team]);
+
+  const currentStaffId = useMemo(
+    () =>
+      team.find(
+        (m) => m.email.trim().toLowerCase() === (adminSession?.email ?? '').trim().toLowerCase()
+      )?.id,
+    [team, adminSession?.email]
   );
 
   // Filtered + paginated lists
@@ -1122,7 +1145,19 @@ export function AdminDashboard({
                         {orders.length}
                       </span>
                     )}
+                    {!collapsed && id === 'support' && unreadSupportCount > 0 && (
+                      <span
+                        className={`ml-auto px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums ${
+                          active ? 'bg-[#018849] text-white' : 'bg-neutral-950 text-white'
+                        }`}
+                      >
+                        {unreadSupportCount}
+                      </span>
+                    )}
                     {collapsed && id === 'orders' && pendingOrders.length > 0 && (
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#018849]" />
+                    )}
+                    {collapsed && id === 'support' && unreadSupportCount > 0 && (
                       <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#018849]" />
                     )}
                   </button>
@@ -2371,6 +2406,11 @@ export function AdminDashboard({
             {section === 'support' && (
               <AdminSupportPanel
                 inquiries={supportInquiries}
+                assignees={resolvedAssignees}
+                orders={orders}
+                currentStaffId={currentStaffId}
+                currentStaffName={adminSession?.name}
+                currency={settings.currency}
                 resendConfigured={resendConfigured}
                 onInquiriesChange={onSupportInquiriesChange}
                 onToast={flashSaved}

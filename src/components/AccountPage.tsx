@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   ChevronDown,
@@ -10,6 +10,7 @@ import {
   MapPin,
   Menu,
   MessageCircle,
+  MessageSquare,
   Package,
   Printer,
   RotateCcw,
@@ -35,6 +36,7 @@ import type {
   ReturnRequest,
   RoutePath,
   StoreSettings,
+  SupportInquiry,
 } from '../types';
 import {
   AccountAddressesSection,
@@ -42,6 +44,7 @@ import {
   AccountPersonalInfoSection,
   AccountReturnsSection,
 } from './account/AccountSections';
+import { AccountMessagesSection } from './account/AccountMessagesSection';
 import { OrderTrackingPanel } from './OrderTrackingPanel';
 import { ResizableSidebar } from './ResizableSidebar';
 import { SmartImage } from './SmartImage';
@@ -56,6 +59,9 @@ interface AccountPageProps {
   addresses: CustomerAddress[];
   returns: ReturnRequest[];
   notifications: CustomerNotification[];
+  supportInquiries?: SupportInquiry[];
+  onSupportInquiriesChange?: (next: SupportInquiry[]) => void;
+  requestedTab?: { tab: CustomerTab; nonce: number } | null;
   bagCount: number;
   isSignedIn: boolean;
   onSetSignedIn: (signedIn: boolean) => void;
@@ -76,13 +82,14 @@ interface AccountPageProps {
   onNavigate: (route: RoutePath) => void;
 }
 
-type CustomerTab =
+export type CustomerTab =
   | 'overview'
   | 'orders'
   | 'wishlist'
   | 'addresses'
   | 'personal'
   | 'returns'
+  | 'messages'
   | 'notifications';
 
 type OrderFilter = 'All' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
@@ -97,6 +104,9 @@ export function AccountPage({
   addresses,
   returns,
   notifications,
+  supportInquiries = [],
+  onSupportInquiriesChange = () => {},
+  requestedTab,
   bagCount,
   isSignedIn,
   onSetSignedIn,
@@ -116,7 +126,7 @@ export function AccountPage({
   onNotifyBackInStock,
   onNavigate,
 }: AccountPageProps) {
-  const [tab, setTab] = useState<CustomerTab>('overview');
+  const [tab, setTab] = useState<CustomerTab>(requestedTab?.tab ?? 'overview');
   const [orderFilter, setOrderFilter] = useState<OrderFilter>('All');
   const [expandedOrder, setExpandedOrder] = useState<string | null>(null);
   const [invoiceOrder, setInvoiceOrder] = useState<OrderRecord | null>(null);
@@ -169,6 +179,14 @@ export function AccountPage({
   const unreadNotifications = notifications.filter(
     (n) => !n.read && (n.type !== 'collection' || profile.marketingOptIn)
   ).length;
+
+  const unreadMessages = supportInquiries.filter((i) => i.unreadForCustomer).length;
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab]);
 
   const firstName = profile.name.trim().split(' ')[0] || 'there';
 
@@ -223,6 +241,7 @@ export function AccountPage({
     { id: 'addresses', label: 'My Addresses', icon: MapPin },
     { id: 'personal', label: 'Personal Information', icon: User },
     { id: 'returns', label: 'Returns & Exchanges', icon: RotateCcw, badge: returns.filter((r) => r.status === 'Pending').length || undefined },
+    { id: 'messages', label: 'Messages', icon: MessageSquare, badge: unreadMessages || undefined },
     { id: 'notifications', label: 'Notifications', icon: Bell, badge: unreadNotifications || undefined },
   ];
 
@@ -1071,7 +1090,18 @@ export function AccountPage({
               />
             )}
 
-            {/* ========== 7. NOTIFICATIONS ========== */}
+            {/* ========== 7. MESSAGES ========== */}
+            {tab === 'messages' && (
+              <AccountMessagesSection
+                inquiries={supportInquiries}
+                orders={orders}
+                customerName={profile.name}
+                customerEmail={profile.email}
+                onInquiriesChange={onSupportInquiriesChange}
+              />
+            )}
+
+            {/* ========== 8. NOTIFICATIONS ========== */}
             {tab === 'notifications' && (
               <AccountNotificationsSection
                 notifications={notifications}

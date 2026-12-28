@@ -17,6 +17,7 @@ import { SavedPage } from './components/SavedPage';
 import { SupportWidget } from './components/SupportWidget';
 import { TrackOrderPage } from './components/TrackOrderPage';
 
+import type { CustomerTab } from './components/AccountPage';
 const AccountPage = lazy(() =>
   import('./components/AccountPage').then((m) => ({ default: m.AccountPage }))
 );
@@ -104,6 +105,7 @@ import type {
   StoreCurrency,
   StorePageRecord,
   StoreSettings,
+  SupportAssigneeOption,
   SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
@@ -286,6 +288,12 @@ export default function App() {
   const [couriers, setCouriers] = useState<CourierPartner[]>(INITIAL_COURIERS);
   const [lookbooks, setLookbooks] = useState<LookbookItem[]>(INITIAL_LOOKBOOKS);
   const [supportInquiries, setSupportInquiries] = useState<SupportInquiry[]>([]);
+  const [supportAssignees, setSupportAssignees] = useState<SupportAssigneeOption[]>([]);
+  const [customerSupportInquiries, setCustomerSupportInquiries] = useState<SupportInquiry[]>([]);
+  const [requestedAccountTab, setRequestedAccountTab] = useState<{
+    tab: CustomerTab;
+    nonce: number;
+  } | null>(null);
   const [dropWaitlist, setDropWaitlist] = useState<DropWaitlistRecord[]>([]);
 
   // Server-backed customer & admin state (hydrated after real authentication)
@@ -525,6 +533,7 @@ export default function App() {
     if (Array.isArray(data.emailTemplates)) setEmailTemplates(data.emailTemplates);
     if (Array.isArray(data.newsletterSubscribers)) setNewsletterSubscribers(data.newsletterSubscribers);
     if (Array.isArray(data.supportInquiries)) setSupportInquiries(data.supportInquiries);
+    if (Array.isArray(data.supportAssignees)) setSupportAssignees(data.supportAssignees);
     if (Array.isArray(data.dropWaitlist)) setDropWaitlist(data.dropWaitlist);
   }, []);
 
@@ -805,6 +814,26 @@ export default function App() {
         lookbook.bundleDiscountPercent > 0
           ? `Added "${lookbook.title}" (${lookbook.bundleDiscountPercent}% bundle discount applied in bag)`
           : `Added "${lookbook.title}" to your bag`
+      );
+    },
+    [handleAddToBag, scheduleMiniBagOpen, showToast]
+  );
+
+  const handleMoveAllSavedToBag = useCallback(
+    (entries: Array<{ product: Product; size: string; colour: Colourway }>) => {
+      if (entries.length === 0) return;
+      let lastDelay = 0;
+      entries.forEach((entry, idx) => {
+        const delayMs = Math.min(idx, 6) * 85;
+        lastDelay = delayMs;
+        handleAddToBag(entry.product, entry.size, entry.colour, {
+          delayMs,
+          skipMiniBagOpen: true,
+        });
+      });
+      scheduleMiniBagOpen(lastDelay + FLY_DURATION_MS - 40);
+      showToast(
+        `Added ${entries.length} saved ${entries.length === 1 ? 'item' : 'items'} to your bag`
       );
     },
     [handleAddToBag, scheduleMiniBagOpen, showToast]
@@ -1594,6 +1623,9 @@ export default function App() {
         setOrders(payload.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
       }
       if (Array.isArray(payload.returns)) setReturns(payload.returns);
+      if (Array.isArray(payload.supportInquiries)) {
+        setCustomerSupportInquiries(payload.supportInquiries);
+      }
       if (Array.isArray(payload.savedIds) || savedIds.length > 0) {
         setSavedIds((prev) => {
           const merged = Array.from(new Set([...(payload.savedIds ?? []), ...prev]));
@@ -1614,6 +1646,7 @@ export default function App() {
     setAddresses([]);
     setReturns([]);
     setNotifications([]);
+    setCustomerSupportInquiries([]);
     if (!adminSession) {
       setOrders([]);
     }
@@ -2045,6 +2078,7 @@ export default function App() {
               showToast(`Saved ${ids.length} shared style${ids.length === 1 ? '' : 's'} to your wishlist`);
             }}
             onMoveToBag={(p, size, colour) => handleAddToBag(p, size, colour)}
+            onMoveAllToBag={handleMoveAllSavedToBag}
             onSelectProduct={(p) => openProduct(p)}
             onNotifyRestock={handleSubscribeRestock}
             onNavigate={(next) => navigate(next)}
@@ -2068,6 +2102,9 @@ export default function App() {
                 addresses={addresses}
                 returns={returns}
                 notifications={notifications}
+                supportInquiries={customerSupportInquiries}
+                onSupportInquiriesChange={setCustomerSupportInquiries}
+                requestedTab={requestedAccountTab}
                 bagCount={bagCount}
                 isSignedIn={isSignedIn}
                 onSetSignedIn={(next) => {
@@ -2151,6 +2188,8 @@ export default function App() {
                   setAbandonedCarts([]);
                   setActivityLog([]);
                   setBroadcasts([]);
+                  setSupportInquiries([]);
+                  setSupportAssignees([]);
                   if (!isSignedIn) {
                     setOrders([]);
                     setReturns([]);
@@ -2222,6 +2261,7 @@ export default function App() {
                 lookbooks={lookbooks}
                 onLookbooksChange={setLookbooks}
                 supportInquiries={supportInquiries}
+                supportAssignees={supportAssignees}
                 onSupportInquiriesChange={setSupportInquiries}
                 dropWaitlist={dropWaitlist}
                 onDropWaitlistChange={setDropWaitlist}
@@ -2383,6 +2423,13 @@ export default function App() {
         label={settings.supportWidgetLabel}
         defaultName={isSignedIn ? profile.name : ''}
         defaultEmail={isSignedIn ? profile.email : ''}
+        isSignedIn={isSignedIn}
+        customerSupportInquiries={customerSupportInquiries}
+        onSupportUpdated={setCustomerSupportInquiries}
+        onOpenAccountMessages={() => {
+          setRequestedAccountTab({ tab: 'messages', nonce: Date.now() });
+          navigate('account');
+        }}
         bottomOffsetClassName={
           route === 'product' && settings.enableStickyMobileAddToBag !== false
             ? 'bottom-24 md:bottom-5'
