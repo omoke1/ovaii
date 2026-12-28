@@ -1387,9 +1387,13 @@ async function startServer(): Promise<void> {
         };
 
         // Reserve variant & total product stock
+        const lowStockTriggered: Array<{ title: string; sku: string; stock: number }> = [];
+        const lowThreshold = Math.min(50, Math.max(1, Math.round(Number(state.settings.lowStockThreshold) || 5)));
+        const seenLowIds = new Set<string>();
         for (const item of lineItems) {
           const prod = state.products.find((p) => p.id === item.productId);
           if (!prod) continue;
+          const prevStock = prod.stock;
           const nextVariantStock = { ...(prod.variantStock ?? {}) };
           const cw =
             prod.colourways.find((c) => c.name.toLowerCase() === item.colourName.toLowerCase()) ??
@@ -1400,6 +1404,19 @@ async function startServer(): Promise<void> {
           }
           prod.variantStock = nextVariantStock;
           prod.stock = Math.max(0, prod.stock - item.quantity);
+          if (
+            state.settings.notifyOnLowStock &&
+            !seenLowIds.has(prod.id) &&
+            prevStock > lowThreshold &&
+            prod.stock <= lowThreshold
+          ) {
+            seenLowIds.add(prod.id);
+            lowStockTriggered.push({
+              title: prod.title,
+              sku: prod.sku || prod.id,
+              stock: prod.stock,
+            });
+          }
         }
 
         state.orders = [order, ...state.orders];
@@ -1441,6 +1458,8 @@ async function startServer(): Promise<void> {
           settings: state.settings,
           templates: state.emailTemplates,
           products: state.products,
+          lowStockTriggered,
+          lowThreshold,
         };
       });
 
@@ -1473,6 +1492,28 @@ async function startServer(): Promise<void> {
             replyTo: result.settings.storeEmail,
           });
         }
+      }
+
+      if (
+        result.lowStockTriggered.length > 0 &&
+        result.settings.notifyOnLowStock &&
+        result.settings.storeEmail &&
+        isResendConfigured()
+      ) {
+        const safeStore = escapeHtmlForEmail(result.settings.storeName || 'OVAII');
+        const safeRows = result.lowStockTriggered
+          .map(
+            (item) =>
+              `<li><strong>${escapeHtmlForEmail(item.title)}</strong> (${escapeHtmlForEmail(item.sku)}) — ${item.stock} left</li>`
+          )
+          .join('');
+        void sendEmailViaResend({
+          to: result.settings.storeEmail,
+          subject: `[Low Stock] ${result.lowStockTriggered.length} item${result.lowStockTriggered.length === 1 ? '' : 's'} at or below ${result.lowThreshold} units`,
+          storeName: result.settings.storeName,
+          text: `Low stock alert after order #${result.order.orderNumber}:\n${result.lowStockTriggered.map((i) => `- ${i.title} (${i.sku}): ${i.stock} left`).join('\n')}`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:540px;margin:0 auto;padding:24px;color:#111"><p style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#b45309">${safeStore} · Automatic Inventory Alert</p><h1 style="font-size:20px;margin:8px 0 12px">Low-stock threshold reached (&le; ${result.lowThreshold})</h1><p style="font-size:13px;color:#333">Triggered by order #${escapeHtmlForEmail(result.order.orderNumber)}:</p><ul style="font-size:13px;line-height:1.7;color:#111">${safeRows}</ul></div>`,
+        }).catch(() => {});
       }
 
       res.status(201).json({
@@ -3747,7 +3788,9 @@ async function startServer(): Promise<void> {
     'fitPairingCount', 'enableQuickView', 'enableImageSearch',
     'autoDetectCurrency', 'enableSupportWidget', 'supportWidgetLabel',
     'enablePwaBanner', 'pwaPromptHeadline', 'pwaPromptSubtext',
-    'lookbookDefaultDiscountPercent', 'hideHeaderInAdmin', 'hideFooterInAdmin',
+    'lookbookDefaultDiscountPercent', 'showFreeShippingBar', 'showLowStockBadges',
+    'lowStockThreshold', 'enableFlyAnimations', 'enableStickyMobileAddToBag',
+    'enableShareWishlist', 'hideHeaderInAdmin', 'hideFooterInAdmin',
     'hideHeaderInAccount', 'hideFooterInAccount', 'stickyMobileAccountHeader',
     'pageWidths',
   ];
@@ -3771,6 +3814,9 @@ async function startServer(): Promise<void> {
     }
     if (patch.freeDeliveryThreshold !== undefined) {
       patch.freeDeliveryThreshold = Math.max(0, Number(patch.freeDeliveryThreshold) || 0);
+    }
+    if (patch.lowStockThreshold !== undefined) {
+      patch.lowStockThreshold = Math.min(50, Math.max(1, Math.round(Number(patch.lowStockThreshold) || 5)));
     }
     if (patch.unpaidOrderHoldMinutes !== undefined) {
       patch.unpaidOrderHoldMinutes = Math.min(
@@ -4642,6 +4688,56 @@ async function startServer(): Promise<void> {
       return s.dropWaitlist;
     });
     res.json({ ok: true, sentCount, failedCount, dropWaitlist: updatedList });
+  });
+
+  app.post('/api/admin/inventory/low-stock-alert', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const state = await loadStoreState();
+    const threshold = Math.min(50, Math.max(1, Math.round(Number(state.settings.lowStockThreshold) || 5)));
+    const lowItems = state.products
+      .filter((p) => p.stock <= threshold)
+      .sort((a, b) => a.stock - b.stock);
+
+    if (lowItems.length === 0) {
+      res.json({
+        ok: true,
+        count: 0,
+        threshold,
+        emailDelivery: { sent: false, provider: isResendConfigured() ? 'resend' : 'unconfigured' },
+      });
+      return;
+    }
+
+    const recipient = state.settings.storeEmail?.trim();
+    if (!recipient) {
+      res.status(400).json({ error: 'Set a Store Email in Settings before sending inventory alerts.' });
+      return;
+    }
+
+    const safeStore = escapeHtmlForEmail(state.settings.storeName || 'OVAII');
+    const safeRows = lowItems
+      .map(
+        (p) =>
+          `<tr><td style="padding:8px 6px;border-bottom:1px solid #eee">${escapeHtmlForEmail(p.title)}</td><td style="padding:8px 6px;border-bottom:1px solid #eee;color:#666">${escapeHtmlForEmail(p.sku || p.id)}</td><td style="padding:8px 6px;border-bottom:1px solid #eee;font-weight:bold;color:${p.stock <= 0 ? '#d01345' : '#b45309'};text-align:right">${p.stock <= 0 ? 'Out of stock' : `${p.stock} left`}</td></tr>`
+      )
+      .join('');
+    const emailDelivery = await sendEmailViaResend({
+      to: recipient,
+      subject: `[Low Stock Report] ${lowItems.length} item${lowItems.length === 1 ? '' : 's'} at or below ${threshold} units`,
+      storeName: state.settings.storeName,
+      text: lowItems.map((p) => `${p.title} (${p.sku || p.id}): ${p.stock} left`).join('\n'),
+      html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111"><p style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#b45309">${safeStore} · Inventory Alert</p><h1 style="font-size:20px;margin:8px 0 12px">${lowItems.length} low-stock product${lowItems.length === 1 ? '' : 's'} (&le; ${threshold} units)</h1><table style="width:100%;border-collapse:collapse;font-size:13px">${safeRows}</table></div>`,
+    });
+
+    await mutateStoreState((s) => {
+      appendActivity(
+        s,
+        `Sent low-stock alert (${lowItems.length} items ≤ ${threshold})`,
+        'product',
+        req.authUser!.name
+      );
+    });
+
+    res.json({ ok: true, count: lowItems.length, threshold, emailDelivery });
   });
 
   // ==================== CUSTOMER SUPPORT INBOX ====================

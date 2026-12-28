@@ -484,6 +484,8 @@ export function HomeView({
               product={product}
               currency={settings.currency}
               showQuickView={settings.enableQuickView !== false}
+              showLowStockBadges={settings.showLowStockBadges !== false}
+              lowStockThreshold={settings.lowStockThreshold ?? 5}
               onQuickView={onQuickView}
               isSaved={savedIds.includes(product.id)}
               onToggleSave={onToggleSave}

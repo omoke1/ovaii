@@ -190,20 +190,22 @@ export function BagPage({
             </div>
 
             {/* Free delivery bar */}
-            <div className="bg-white px-6 py-3.5 border border-neutral-200 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-neutral-800 tabular-nums">
-                <Truck className="w-4 h-4 text-[#018849] shrink-0" />
-                {remaining === 0
-                  ? 'You qualify for FREE standard delivery worldwide.'
-                  : `Spend ${formatMoney(remaining, settings.currency)} more to unlock FREE standard delivery.`}
+            {settings.showFreeShippingBar !== false && (
+              <div className="bg-white px-6 py-3.5 border border-neutral-200 text-xs">
+                <div className="flex items-center gap-2 font-semibold text-neutral-800 tabular-nums">
+                  <Truck className="w-4 h-4 text-[#018849] shrink-0" />
+                  {remaining === 0
+                    ? 'You qualify for FREE standard delivery worldwide.'
+                    : `Spend ${formatMoney(remaining, settings.currency)} more to unlock FREE standard delivery.`}
+                </div>
+                <div className="mt-2 h-1.5 w-full bg-neutral-200 overflow-hidden">
+                  <div
+                    className="h-full bg-[#018849] transition-all duration-300"
+                    style={{ width: `${Math.min(100, (afterDiscount / Math.max(1, settings.freeDeliveryThreshold)) * 100)}%` }}
+                  />
+                </div>
               </div>
-              <div className="mt-2 h-1 w-full bg-neutral-200 overflow-hidden">
-                <div
-                  className="h-full bg-[#018849] transition-all duration-300"
-                  style={{ width: `${Math.min(100, (afterDiscount / Math.max(1, settings.freeDeliveryThreshold)) * 100)}%` }}
-                />
-              </div>
-            </div>
+            )}
 
             {/* Items */}
             <div className="bg-white border border-neutral-200 divide-y divide-neutral-200">

@@ -690,21 +690,24 @@ export default function App() {
     [isSignedIn, profile.email, showToast]
   );
 
-  const scheduleMiniBagOpen = useCallback((delayMs: number) => {
-    if (miniBagTimerRef.current !== null) {
-      window.clearTimeout(miniBagTimerRef.current);
-      miniBagTimerRef.current = null;
-    }
-    setMiniBagAddedBanner(true);
-    if (prefersReducedMotion() || delayMs <= 0) {
-      setMiniBagOpen(true);
-      return;
-    }
-    miniBagTimerRef.current = window.setTimeout(() => {
-      miniBagTimerRef.current = null;
-      setMiniBagOpen(true);
-    }, delayMs);
-  }, []);
+  const scheduleMiniBagOpen = useCallback(
+    (delayMs: number) => {
+      if (miniBagTimerRef.current !== null) {
+        window.clearTimeout(miniBagTimerRef.current);
+        miniBagTimerRef.current = null;
+      }
+      setMiniBagAddedBanner(true);
+      if (settings.enableFlyAnimations === false || prefersReducedMotion() || delayMs <= 0) {
+        setMiniBagOpen(true);
+        return;
+      }
+      miniBagTimerRef.current = window.setTimeout(() => {
+        miniBagTimerRef.current = null;
+        setMiniBagOpen(true);
+      }, delayMs);
+    },
+    [settings.enableFlyAnimations]
+  );
 
   const handleAddToBag = useCallback(
     (
@@ -1850,6 +1853,8 @@ export default function App() {
                     product={product}
                     currency={settings.currency}
                     showQuickView={settings.enableQuickView !== false}
+                    showLowStockBadges={settings.showLowStockBadges !== false}
+                    lowStockThreshold={settings.lowStockThreshold ?? 5}
                     onQuickView={setQuickViewProduct}
                     isSaved={savedIds.includes(product.id)}
                     onToggleSave={handleToggleSave}
@@ -1956,6 +1961,16 @@ export default function App() {
             isSignedIn={isSignedIn}
             customerEmail={isSignedIn ? profile.email : undefined}
             onRemove={handleToggleSave}
+            onSaveMany={(ids) => {
+              setSavedIds((prev) => {
+                const merged = Array.from(new Set([...ids, ...prev]));
+                if (isSignedIn) {
+                  void api.saveCustomerSavedIds(merged).catch(() => {});
+                }
+                return merged;
+              });
+              showToast(`Saved ${ids.length} shared style${ids.length === 1 ? '' : 's'} to your wishlist`);
+            }}
             onMoveToBag={(p, size, colour) => handleAddToBag(p, size, colour)}
             onSelectProduct={(p) => openProduct(p)}
             onNotifyRestock={handleSubscribeRestock}
@@ -2294,11 +2309,16 @@ export default function App() {
         label={settings.supportWidgetLabel}
         defaultName={isSignedIn ? profile.name : ''}
         defaultEmail={isSignedIn ? profile.email : ''}
+        bottomOffsetClassName={
+          route === 'product' && settings.enableStickyMobileAddToBag !== false
+            ? 'bottom-24 md:bottom-5'
+            : 'bottom-5'
+        }
       />
 
       <OfflineIndicator />
 
-      <FlyToIconLayer />
+      {settings.enableFlyAnimations !== false && <FlyToIconLayer />}
 
       {toast && (
         <div

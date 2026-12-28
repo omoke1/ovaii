@@ -406,6 +406,8 @@ export function AdminDashboard({
   // Products state
   const [productQuery, setProductQuery] = useState('');
   const [productStatusFilter, setProductStatusFilter] = useState<'All' | ProductStatus>('All');
+  const [productStockFilter, setProductStockFilter] = useState<'All' | 'Low' | 'Out'>('All');
+  const [sendingLowStockAlert, setSendingLowStockAlert] = useState(false);
   const [productPage, setProductPage] = useState(1);
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -530,7 +532,18 @@ export function AdminDashboard({
     [orders]
   );
   const avgOrderValue = liveOrders.length ? totalRevenueUsd / liveOrders.length : 0;
-  const lowStockProducts = useMemo(() => products.filter((p) => p.stock <= 10), [products]);
+  const lowStockThreshold = Math.max(1, settings.lowStockThreshold ?? 5);
+  const lowStockProducts = useMemo(
+    () =>
+      products
+        .filter((p) => {
+          if (p.stock <= lowStockThreshold) return true;
+          const vs = p.variantStock ?? {};
+          return Object.values(vs).some((q) => Number(q) <= lowStockThreshold);
+        })
+        .sort((a, b) => a.stock - b.stock),
+    [products, lowStockThreshold]
+  );
   const pendingOrders = useMemo(
     () =>
       orders.filter((o) => {
@@ -560,13 +573,19 @@ export function AdminDashboard({
     const q = productQuery.trim().toLowerCase();
     return products.filter((p) => {
       if (productStatusFilter !== 'All' && (p.status ?? 'Published') !== productStatusFilter) return false;
+      if (productStockFilter === 'Out' && p.stock > 0) return false;
+      if (productStockFilter === 'Low') {
+        const vs = p.variantStock ?? {};
+        const anyVariantLow = Object.values(vs).some((q) => Number(q) <= lowStockThreshold);
+        if (p.stock > lowStockThreshold && !anyVariantLow) return false;
+      }
       if (q) {
         const hay = `${p.title} ${p.brand} ${p.sku ?? ''} ${p.category} ${p.collectionName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [products, productQuery, productStatusFilter]);
+  }, [products, productQuery, productStatusFilter, productStockFilter, lowStockThreshold]);
   const pagedProducts = filteredProducts.slice((productPage - 1) * pageSize, productPage * pageSize);
 
   const filteredCustomers = useMemo(() => {
@@ -895,26 +914,60 @@ export function AdminDashboard({
     flashSaved(toastMsg);
   };
 
+  const handleSendLowStockReport = async () => {
+    setSendingLowStockAlert(true);
+    try {
+      const res = await api.sendLowStockAlert();
+      if (res.count === 0) {
+        flashSaved(`No items at or below ${res.threshold} units`);
+      } else if (res.emailDelivery.sent) {
+        flashSaved(`Sent low-stock email (${res.count} items ≤ ${res.threshold})`);
+      } else {
+        flashSaved(
+          res.emailDelivery.error ||
+            `Found ${res.count} low-stock items (configure Resend to email alerts)`
+        );
+      }
+    } catch (err) {
+      flashSaved(err instanceof Error ? err.message : 'Unable to send low-stock alert');
+    } finally {
+      setSendingLowStockAlert(false);
+    }
+  };
+
   const handleExportOrdersCsv = () => {
     const rows: string[][] = [
-      ['Order #', 'Placed At', 'Customer', 'Email', 'City', 'Items', 'Subtotal', 'Discount', 'Shipping', 'Total', 'Payment Method', 'Payment Status', 'Order Status', 'Courier', 'Tracking #'],
-      ...filteredOrders.map((o) => [
-        o.orderNumber,
-        o.placedAt,
-        o.customerName,
-        o.email,
-        o.city,
-        String(o.items.reduce((sum, i) => sum + i.quantity, 0)),
-        o.subtotal.toFixed(2),
-        o.discount.toFixed(2),
-        o.shipping.toFixed(2),
-        o.total.toFixed(2),
-        o.paymentMethod ?? 'card',
-        o.paymentStatus ?? 'Paid',
-        normalizeOrderStatus(o.status),
-        o.courier ?? '',
-        o.trackingNumber ?? '',
-      ]),
+      ['Order #', 'Placed At', 'Customer', 'Email', 'City', 'Items Count', 'Items Summary', 'Currency', 'Subtotal', 'Discount', 'Tax', 'Shipping', 'Total', 'Payment Method', 'Payment Status', 'Order Status', 'Courier', 'Tracking #'],
+      ...filteredOrders.map((o) => {
+        const net = Math.max(0, o.subtotal - o.discount);
+        const rate = Math.max(0, settings.taxRatePercent ?? 0);
+        const taxAmt =
+          rate <= 0
+            ? 0
+            : settings.taxIncludedInPrices
+              ? net - net / (1 + rate / 100)
+              : net * (rate / 100);
+        return [
+          o.orderNumber,
+          o.placedAt,
+          o.customerName,
+          o.email,
+          o.city,
+          String(o.items.reduce((sum, i) => sum + i.quantity, 0)),
+          o.items.map((i) => `${i.quantity}x ${i.title} (${i.size})`).join('; '),
+          settings.currency || 'USD',
+          o.subtotal.toFixed(2),
+          o.discount.toFixed(2),
+          taxAmt.toFixed(2),
+          o.shipping.toFixed(2),
+          o.total.toFixed(2),
+          o.paymentMethod ?? 'card',
+          o.paymentStatus ?? 'Paid',
+          normalizeOrderStatus(o.status),
+          o.courier ?? '',
+          o.trackingNumber ?? '',
+        ];
+      }),
     ];
     downloadCsvRows('ovaii-orders.csv', rows, `Exported ${filteredOrders.length} orders CSV`);
   };
@@ -1417,25 +1470,54 @@ export function AdminDashboard({
                   </section>
 
                   <section className="bg-white border border-neutral-200 p-5 space-y-3">
-                    <div className="flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600" />
-                      <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
-                        Low-stock ({lowStockProducts.length})
-                      </h2>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600" />
+                        <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
+                          Low-stock (&le; {lowStockThreshold}: {lowStockProducts.length})
+                        </h2>
+                      </div>
+                      {lowStockProducts.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={sendingLowStockAlert}
+                          onClick={handleSendLowStockReport}
+                          className="h-7 px-2.5 border border-neutral-300 hover:border-neutral-950 bg-white text-[10px] font-extrabold uppercase tracking-[0.04em] disabled:opacity-50"
+                        >
+                          {sendingLowStockAlert ? 'Sending...' : 'Email alert'}
+                        </button>
+                      )}
                     </div>
                     {lowStockProducts.length === 0 ? (
-                      <p className="text-xs text-neutral-500">All products well stocked.</p>
+                      <p className="text-xs text-neutral-500">All products well stocked above {lowStockThreshold} units.</p>
                     ) : (
-                      <ul className="divide-y divide-neutral-200">
-                        {lowStockProducts.slice(0, 4).map((p) => (
-                          <li key={p.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-neutral-900 truncate">{p.title}</span>
-                            <span className="font-extrabold text-amber-700 tabular-nums shrink-0">
-                              {p.stock} left
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
+                      <>
+                        <ul className="divide-y divide-neutral-200">
+                          {lowStockProducts.slice(0, 5).map((p) => (
+                            <li key={p.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-neutral-900 truncate">{p.title}</span>
+                              <span
+                                className={`font-extrabold tabular-nums shrink-0 ${
+                                  p.stock <= 0 ? 'text-[#d01345]' : 'text-amber-700'
+                                }`}
+                              >
+                                {p.stock <= 0 ? 'Sold out' : `${p.stock} left`}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProductStockFilter('Low');
+                            setProductPage(1);
+                            setSection('products');
+                          }}
+                          className="text-[11px] font-extrabold uppercase tracking-[0.05em] text-neutral-900 hover:underline underline-offset-4"
+                        >
+                          Review all in Products &rarr;
+                        </button>
+                      </>
                     )}
                   </section>
 
@@ -1953,6 +2035,18 @@ export function AdminDashboard({
                       <option value="Published">Published</option>
                       <option value="Draft">Draft</option>
                       <option value="Archived">Archived</option>
+                    </select>
+                    <select
+                      value={productStockFilter}
+                      onChange={(e) => {
+                        setProductStockFilter(e.target.value as 'All' | 'Low' | 'Out');
+                        setProductPage(1);
+                      }}
+                      className="h-10 px-3 border border-neutral-300 bg-white text-xs font-bold"
+                    >
+                      <option value="All">All stock levels</option>
+                      <option value="Low">Low stock (&le; {lowStockThreshold})</option>
+                      <option value="Out">Out of stock</option>
                     </select>
                   </div>
                   <div className="flex flex-wrap gap-2">

@@ -956,6 +956,86 @@ export function AdminSettingsPage({
                     Show Mobile App (PWA) install card
                   </label>
 
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.showFreeShippingBar ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ showFreeShippingBar: e.target.checked });
+                        flashSaved(e.target.checked ? 'Free-shipping bar enabled' : 'Free-shipping bar hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Show free-shipping bar in Bag &amp; Mini-Bag
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.showLowStockBadges ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ showLowStockBadges: e.target.checked });
+                        flashSaved(e.target.checked ? 'Low-stock badges enabled' : 'Low-stock badges hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Show &ldquo;Only X left&rdquo; urgency badges
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableFlyAnimations ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableFlyAnimations: e.target.checked });
+                        flashSaved(e.target.checked ? 'Bag & wishlist animations enabled' : 'Bag & wishlist animations disabled');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Enable fly-to / from bag &amp; wishlist motion
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableStickyMobileAddToBag ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableStickyMobileAddToBag: e.target.checked });
+                        flashSaved(e.target.checked ? 'Sticky mobile Add-to-Bag bar enabled' : 'Sticky mobile Add-to-Bag bar hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Show sticky mobile Add-to-Bag bar on product pages
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableShareWishlist ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableShareWishlist: e.target.checked });
+                        flashSaved(e.target.checked ? 'Shareable wishlist link enabled' : 'Shareable wishlist link hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Allow shoppers to share wishlist links
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <span>Low-stock alert threshold</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={settings.lowStockThreshold ?? 5}
+                      onChange={(e) => {
+                        const v = Math.min(50, Math.max(1, Number(e.target.value) || 5));
+                        onUpdateSettings({ lowStockThreshold: v });
+                      }}
+                      className="w-20 h-8 px-2 border border-neutral-300 bg-white text-right text-xs font-bold tabular-nums"
+                    />
+                  </label>
+
                   <label className="flex items-center justify-between gap-2 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
                     <span>Default Lookbook Discount %</span>
                     <input

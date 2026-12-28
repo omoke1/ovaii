@@ -7,6 +7,7 @@ interface SupportWidgetProps {
   defaultName?: string;
   defaultEmail?: string;
   hidden?: boolean;
+  bottomOffsetClassName?: string;
 }
 
 export const SupportWidget: React.FC<SupportWidgetProps> = ({
@@ -14,6 +15,7 @@ export const SupportWidget: React.FC<SupportWidgetProps> = ({
   defaultName = '',
   defaultEmail = '',
   hidden = false,
+  bottomOffsetClassName = 'bottom-5',
 }) => {
   const [open, setOpen] = useState(false);
   const [customerName, setCustomerName] = useState(defaultName);
@@ -60,7 +62,7 @@ export const SupportWidget: React.FC<SupportWidgetProps> = ({
             if (!email && defaultEmail) setEmail(defaultEmail);
             setOpen(true);
           }}
-          className="fixed bottom-5 right-5 z-[95] flex items-center gap-2 bg-neutral-950 text-white px-4 py-3 text-xs font-extrabold uppercase tracking-[0.1em] shadow-xl hover:bg-neutral-800 transition-colors cursor-pointer"
+          className={`fixed ${bottomOffsetClassName} right-5 z-[95] flex items-center gap-2 bg-neutral-950 text-white px-4 py-3 text-xs font-extrabold uppercase tracking-[0.1em] shadow-xl hover:bg-neutral-800 transition-colors cursor-pointer`}
         >
           <MessageSquare className="w-4 h-4" />
           <span className="hidden sm:inline">{label}</span>

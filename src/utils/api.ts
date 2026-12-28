@@ -923,4 +923,15 @@ export const api = {
       method: 'DELETE',
       auth: 'admin',
     }),
+
+  sendLowStockAlert: () =>
+    apiRequest<{
+      ok: boolean;
+      count: number;
+      threshold: number;
+      emailDelivery: EmailDeliveryResult;
+    }>('/api/admin/inventory/low-stock-alert', {
+      method: 'POST',
+      auth: 'admin',
+    }),
 };

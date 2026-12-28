@@ -34,6 +34,7 @@ import type {
   StoreSettings,
   TopUtilityBarConfig,
 } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SmartImage } from './SmartImage';
 
 function FestiveUserIcon({ className = 'w-[22px] h-[22px]' }: { className?: string }) {
@@ -760,19 +761,24 @@ export function Header({
               {topUtilityBar.leftNotice}
             </p>
             <div className="flex items-center h-full shrink-0">
-              {topUtilityBar.highlightEnabled && topUtilityBar.highlightLabel && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleUtilityAction(topUtilityBar.highlightAction, topUtilityBar.highlightTarget)
-                  }
-                  className={`h-full px-3.5 text-white text-[11px] font-bold tracking-[0.01em] transition-colors whitespace-nowrap ${
-                    TOP_BAR_BG_CLASSES[topUtilityBar.highlightBg] ?? 'bg-[#0b2f76] hover:bg-[#08245c]'
-                  }`}
-                >
-                  {topUtilityBar.highlightLabel}
-                </button>
-              )}
+              {topUtilityBar.highlightEnabled &&
+                topUtilityBar.highlightLabel &&
+                !(
+                  topUtilityBar.highlightAction === 'app-modal' &&
+                  settings.enablePwaBanner === false
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUtilityAction(topUtilityBar.highlightAction, topUtilityBar.highlightTarget)
+                    }
+                    className={`h-full px-3.5 text-white text-[11px] font-bold tracking-[0.01em] transition-colors whitespace-nowrap ${
+                      TOP_BAR_BG_CLASSES[topUtilityBar.highlightBg] ?? 'bg-[#0b2f76] hover:bg-[#08245c]'
+                    }`}
+                  >
+                    {topUtilityBar.highlightLabel}
+                  </button>
+                )}
 
               {topUtilityBar.links
                 .filter((item) => item.active && item.label.trim())
@@ -1273,6 +1279,32 @@ export function Header({
                       <span>It&apos;s in the bag - We&apos;ll hold it for an hour</span>
                     </div>
                   )}
+
+                  {detailedBag.length > 0 && settings.showFreeShippingBar !== false && (() => {
+                    const threshold = Math.max(1, settings.freeDeliveryThreshold || 50);
+                    const remaining = Math.max(0, threshold - bagSubtotal);
+                    const pct = Math.min(100, (bagSubtotal / threshold) * 100);
+                    return (
+                      <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 font-semibold text-neutral-800 tabular-nums">
+                          <span>
+                            {remaining === 0
+                              ? 'Free standard delivery unlocked'
+                              : `${formatMoney(remaining, settings.currency)} away from free delivery`}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#018849]">
+                            {Math.round(pct)}%
+                          </span>
+                        </div>
+                        <div className="mt-1.5 h-1.5 w-full bg-neutral-200 overflow-hidden">
+                          <div
+                            className="h-full bg-[#018849] transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {detailedBag.length === 0 ? (
                     <div className="p-8 text-center">
@@ -1793,6 +1825,27 @@ export function Header({
 
             {/* Bottom Utility Links */}
             <div className="border-t border-neutral-200 bg-[#f4f4f4] p-4 space-y-2.5 shrink-0">
+              {topUtilityBar.enabled &&
+                topUtilityBar.highlightEnabled &&
+                topUtilityBar.highlightLabel &&
+                !(
+                  topUtilityBar.highlightAction === 'app-modal' &&
+                  settings.enablePwaBanner === false
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleUtilityAction(topUtilityBar.highlightAction, topUtilityBar.highlightTarget);
+                    }}
+                    className={`w-full h-10 text-white text-xs font-extrabold tracking-[0.03em] flex items-center justify-center gap-2 transition-colors ${
+                      TOP_BAR_BG_CLASSES[topUtilityBar.highlightBg] ?? 'bg-[#0b2f76] hover:bg-[#08245c]'
+                    }`}
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    {topUtilityBar.highlightLabel}
+                  </button>
+                )}
               {topUtilityBar.enabled && (
                 <div className="flex flex-wrap gap-1.5 pb-1">
                   {topUtilityBar.links
@@ -1874,31 +1927,24 @@ export function Header({
             >
               <X className="w-5 h-5" />
             </button>
-            <Smartphone className="w-7 h-7 text-[#0b2f76]" />
-            <h3 className="text-xl font-extrabold">{settings.storeName} Mobile App</h3>
+            <div className="w-12 h-12 bg-[#0b2f76] text-white flex items-center justify-center">
+              <Smartphone className="w-6 h-6" />
+            </div>
+            <h3 className="text-xl font-extrabold">
+              {settings.pwaPromptHeadline || `${settings.storeName} Mobile App`}
+            </h3>
             <p className="text-sm text-neutral-600 leading-relaxed">
-              Shop new drops early, save boards across devices, and receive real-time shipping alerts on iOS and Android.
+              {settings.pwaPromptSubtext ||
+                'Shop new drops early, save boards offline, and launch OVAII straight from your home screen.'}
             </p>
-            <div className="flex flex-wrap gap-2 pt-1">
+            <div className="space-y-2.5 pt-2">
+              <PWAInstallButton label="Install app now" className="w-full" />
               <button
                 type="button"
-                onClick={() => {
-                  setAppModalOpen(false);
-                  onNavigate('new');
-                }}
-                className="h-10 px-5 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em]"
+                onClick={() => setAppModalOpen(false)}
+                className="w-full h-9 border border-neutral-300 text-xs font-bold text-neutral-700 hover:border-neutral-950 hover:text-neutral-950 transition-colors"
               >
-                Explore New Drops
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAppModalOpen(false);
-                  onNavigate('blog');
-                }}
-                className="h-10 px-4 border border-neutral-300 text-xs font-bold hover:border-neutral-950"
-              >
-                Read Style Blog
+                Continue shopping
               </button>
             </div>
           </div>

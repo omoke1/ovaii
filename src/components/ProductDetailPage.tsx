@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -124,9 +124,27 @@ export function ProductDetailPage({
     ? Math.round(((product.originalPrice! - product.price) / product.originalPrice!) * 100)
     : 0;
 
+  const mainCtaRef = useRef<HTMLDivElement | null>(null);
+  const [showStickyMobileBar, setShowStickyMobileBar] = useState(false);
+
+  useEffect(() => {
+    const el = mainCtaRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      ([entry]) => {
+        setShowStickyMobileBar(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+      },
+      { threshold: 0 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [product.id]);
+
+  const lowStockThreshold = Math.max(1, settings.lowStockThreshold ?? 5);
+  const showLowStockBadges = settings.showLowStockBadges !== false;
   const currentVariantStock = getVariantStock(product, selectedColour.id, selectedSize);
   const isOutOfStock = currentVariantStock <= 0;
-  const isLowStock = currentVariantStock > 0 && currentVariantStock <= 3;
+  const isLowStock = showLowStockBadges && currentVariantStock > 0 && currentVariantStock <= lowStockThreshold;
   const restockKey = `${product.id}__${selectedColour.id}__${selectedSize}`;
   const isRestockRequested = restockAlerted.includes(restockKey);
   const shareUrl =
@@ -541,7 +559,7 @@ export function ProductDetailPage({
                   const label =
                     qty === 0
                       ? `${size} — Out of stock`
-                      : qty <= 3
+                      : showLowStockBadges && qty <= lowStockThreshold
                         ? `${size} — Only ${qty} left`
                         : size;
                   return (
@@ -559,8 +577,9 @@ export function ProductDetailPage({
                     Out of stock in {selectedColour.name} · {selectedSize.split(' - ')[0]}
                   </span>
                 ) : isLowStock ? (
-                  <span className="font-bold text-amber-700">
-                    Selling fast — Only {currentVariantStock} left in this size &amp; colour
+                  <span className="inline-flex items-center gap-1.5 font-bold text-amber-800 bg-amber-50 border border-amber-300/80 px-2 py-0.5 tabular-nums">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-600" aria-hidden="true" />
+                    Only {currentVariantStock} left in this size &amp; colour
                   </span>
                 ) : (
                   <span className="font-semibold text-[#018849]">
@@ -593,7 +612,7 @@ export function ProductDetailPage({
               )}
 
             {/* Emerald ADD TO BAG (or Notify Me when Out of Stock) + Round Heart Button */}
-            <div className="flex items-center gap-3 pt-1">
+            <div ref={mainCtaRef} className="flex items-center gap-3 pt-1">
               {isOutOfStock ? (
                 restockEmailOpen && !isRestockRequested ? (
                   <form
@@ -779,6 +798,9 @@ export function ProductDetailPage({
                 <ProductCard
                   key={item.id}
                   product={item}
+                  currency={settings.currency}
+                  showLowStockBadges={showLowStockBadges}
+                  lowStockThreshold={lowStockThreshold}
                   isSaved={savedIds.includes(item.id)}
                   onToggleSave={onToggleSave}
                   onSelect={onSelectProduct}
@@ -1239,6 +1261,47 @@ export function ProductDetailPage({
               </a>
             </div>
           </div>
+        </div>
+      )}
+      {/* Sticky mobile Add-to-Bag bar */}
+      {settings.enableStickyMobileAddToBag !== false && showStickyMobileBar && (
+        <div
+          className="md:hidden fixed inset-x-0 bottom-0 z-[90] bg-white/95 backdrop-blur border-t border-neutral-200 shadow-[0_-6px_24px_rgba(0,0,0,0.08)] px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-3"
+          role="region"
+          aria-label="Quick add to bag"
+        >
+          <div className="w-11 h-14 bg-[#f2f2f2] shrink-0 overflow-hidden">
+            <SmartImage crop={selectedColour.image} alt={product.alt} className="w-full h-full" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-bold text-neutral-950 truncate">{product.title}</p>
+            <p className="text-xs font-extrabold text-neutral-900 tabular-nums">
+              {formatMoney(product.price, settings.currency)}
+              <span className="ml-1.5 text-[11px] font-medium text-neutral-500">
+                · {selectedSize.split(' - ')[0]}
+              </span>
+            </p>
+          </div>
+          {isOutOfStock ? (
+            <button
+              type="button"
+              onClick={() => {
+                mainCtaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                setRestockEmailOpen(true);
+              }}
+              className="h-11 px-4 bg-neutral-950 text-white text-[11px] font-extrabold uppercase tracking-[0.06em] shrink-0 whitespace-nowrap"
+            >
+              Notify me
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onAddToBag(product, selectedSize, selectedColour)}
+              className="h-11 px-5 bg-[#018849] hover:bg-[#006d3a] text-white text-[11px] font-extrabold uppercase tracking-[0.06em] shrink-0 whitespace-nowrap"
+            >
+              Add to bag
+            </button>
+          )}
         </div>
       )}
     </div>

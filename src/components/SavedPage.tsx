@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, Heart, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, Heart, RefreshCw, Share2, Smartphone, Trash2, X } from 'lucide-react';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import { getComplementaryMatches } from '../utils/pairing';
 import type { Colourway, Product, RoutePath, StoreSettings } from '../types';
@@ -13,6 +13,7 @@ interface SavedPageProps {
   isSignedIn?: boolean;
   customerEmail?: string;
   onRemove: (productId: string) => void;
+  onSaveMany?: (productIds: string[]) => void;
   onMoveToBag: (product: Product, size: string, colour: Colourway) => void;
   onSelectProduct: (product: Product) => void;
   onNotifyRestock?: (productTitle: string, productId?: string, size?: string, email?: string) => void;
@@ -28,6 +29,7 @@ export function SavedPage({
   isSignedIn = false,
   customerEmail,
   onRemove,
+  onSaveMany,
   onMoveToBag,
   onSelectProduct,
   onNotifyRestock,
@@ -39,6 +41,49 @@ export function SavedPage({
   const [notifiedIds, setNotifiedIds] = useState<string[]>([]);
   const [alertEmailOpenId, setAlertEmailOpenId] = useState<string | null>(null);
   const [alertEmailDraft, setAlertEmailDraft] = useState('');
+  const [shareCopied, setShareCopied] = useState(false);
+  const [sharedIds, setSharedIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = new URLSearchParams(window.location.search).get('items') || '';
+      return Array.from(
+        new Set(
+          raw
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => /^[a-zA-Z0-9_-]{1,64}$/.test(s))
+        )
+      ).slice(0, 40);
+    } catch {
+      return [];
+    }
+  });
+
+  const sharedProducts = useMemo(() => {
+    const safeProducts = Array.isArray(products) ? products : [];
+    return sharedIds
+      .map((id) => safeProducts.find((p) => p.id === id))
+      .filter((p): p is Product => Boolean(p));
+  }, [sharedIds, products]);
+
+  const dismissSharedList = () => {
+    setSharedIds([]);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('items');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch {}
+  };
+
+  const handleCopyShareLink = () => {
+    if (savedProducts.length === 0) return;
+    const shareUrl = `${window.location.origin}/saved?items=${encodeURIComponent(savedProducts.map((p) => p.id).join(','))}`;
+    try {
+      void navigator.clipboard.writeText(shareUrl);
+    } catch {}
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 2200);
+  };
 
   const savedProducts = useMemo(() => {
     const safeProducts = Array.isArray(products) ? products : [];
@@ -84,6 +129,63 @@ export function SavedPage({
       </div>
 
       <div className={`${widthClass} flex-1 py-6 sm:py-8`}>
+        {settings.enableShareWishlist !== false && sharedProducts.length > 0 && (
+          <section className="mb-8 border border-neutral-950 bg-neutral-50 p-5 sm:p-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#018849]">
+                  Shared Wishlist
+                </p>
+                <h2 className="text-base font-extrabold text-neutral-950">
+                  {sharedProducts.length} {sharedProducts.length === 1 ? 'style' : 'styles'} shared with you
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {onSaveMany && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSaveMany(sharedProducts.map((p) => p.id));
+                      dismissSharedList();
+                    }}
+                    className="h-9 px-4 bg-[#018849] hover:bg-[#006d3a] text-white text-[11px] font-extrabold uppercase tracking-[0.06em]"
+                  >
+                    Save all to my list
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={dismissSharedList}
+                  aria-label="Dismiss shared wishlist"
+                  className="h-9 w-9 border border-neutral-300 bg-white flex items-center justify-center text-neutral-700 hover:text-neutral-950"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {sharedProducts.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => onSelectProduct(p)}
+                  className="text-left bg-white border border-neutral-200 hover:border-neutral-950 transition-colors"
+                >
+                  <div className="aspect-[3/4] bg-[#f2f2f2] overflow-hidden">
+                    <SmartImage crop={p.image} alt={p.alt} className="w-full h-full" />
+                  </div>
+                  <div className="p-2.5">
+                    <p className="text-[11px] font-semibold text-neutral-900 line-clamp-1">{p.title}</p>
+                    <p className="text-xs font-extrabold text-neutral-950 tabular-nums mt-0.5">
+                      {formatMoney(p.price, settings.currency)}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         {savedProducts.length === 0 ? (
           <div className="py-16 text-center max-w-md mx-auto">
             <Heart className="w-11 h-11 mx-auto text-neutral-300 mb-3 stroke-[1.25]" />
@@ -110,8 +212,8 @@ export function SavedPage({
           </div>
         ) : (
           <>
-            {/* Sort + Count Row */}
-            <div className="flex items-center justify-between gap-4 mb-5">
+            {/* Sort + Share + Count Row */}
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
               <div className="relative inline-flex items-center">
                 <label htmlFor="saved-sort" className="sr-only">
                   Sort saved items
@@ -128,9 +230,30 @@ export function SavedPage({
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-neutral-700 pointer-events-none -ml-4" />
               </div>
-              <p className="text-xs text-neutral-500 tabular-nums">
-                {savedProducts.length} {savedProducts.length === 1 ? 'item' : 'items'}
-              </p>
+              <div className="flex items-center gap-3">
+                {settings.enableShareWishlist !== false && (
+                  <button
+                    type="button"
+                    onClick={handleCopyShareLink}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 border border-neutral-300 hover:border-neutral-950 bg-white text-[11px] font-bold text-neutral-900 transition-colors cursor-pointer"
+                  >
+                    {shareCopied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[#018849]" />
+                        <span>Link copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Share wishlist</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <p className="text-xs text-neutral-500 tabular-nums">
+                  {savedProducts.length} {savedProducts.length === 1 ? 'item' : 'items'}
+                </p>
+              </div>
             </div>
 
             {/* Clean Borderless Editorial Grid + App Download Card */}

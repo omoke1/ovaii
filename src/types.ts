@@ -449,6 +449,12 @@ export interface StoreSettings {
   pwaPromptHeadline?: string;
   pwaPromptSubtext?: string;
   lookbookDefaultDiscountPercent?: number;
+  showFreeShippingBar?: boolean;
+  showLowStockBadges?: boolean;
+  lowStockThreshold?: number;
+  enableFlyAnimations?: boolean;
+  enableStickyMobileAddToBag?: boolean;
+  enableShareWishlist?: boolean;
   hideHeaderInAdmin?: boolean;
   hideFooterInAdmin?: boolean;
   hideHeaderInAccount?: boolean;

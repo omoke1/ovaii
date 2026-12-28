@@ -9,6 +9,8 @@ interface ProductCardProps {
   isSaved: boolean;
   currency?: StoreCurrency;
   showQuickView?: boolean;
+  showLowStockBadges?: boolean;
+  lowStockThreshold?: number;
   onQuickView?: (product: Product) => void;
   onToggleSave: (productId: string) => void;
   onSelect: (product: Product) => void;
@@ -20,6 +22,8 @@ export function ProductCard({
   isSaved,
   currency = 'USD',
   showQuickView = false,
+  showLowStockBadges = true,
+  lowStockThreshold = 5,
   onQuickView,
   onToggleSave,
   onSelect,
@@ -33,6 +37,9 @@ export function ProductCard({
     Boolean(product.dropDateIso) &&
     Number.isFinite(Date.parse(product.dropDateIso!)) &&
     Date.parse(product.dropDateIso!) > Date.now();
+  const isOutOfStock = product.stock <= 0;
+  const isLowStock =
+    showLowStockBadges && !isOutOfStock && product.stock <= Math.max(1, lowStockThreshold);
 
   return (
     <article className="group flex flex-col h-full">
@@ -93,6 +100,19 @@ export function ProductCard({
           >
             <Eye className="w-4 h-4" />
           </button>
+        )}
+
+        {/* Low-stock / sold-out urgency badge */}
+        {showLowStockBadges && isOutOfStock && (
+          <span className="pointer-events-none absolute bottom-3 left-3 bg-neutral-950/90 text-white text-[10px] font-extrabold uppercase tracking-[0.06em] px-2.5 py-1 z-10 lg:group-hover:opacity-0 transition-opacity">
+            Sold out
+          </span>
+        )}
+        {isLowStock && (
+          <span className="pointer-events-none absolute bottom-3 left-3 inline-flex items-center gap-1.5 bg-white/95 border border-amber-500/70 text-amber-800 text-[10px] font-extrabold uppercase tracking-[0.05em] px-2 py-1 z-10 lg:group-hover:opacity-0 transition-opacity tabular-nums">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-600" aria-hidden="true" />
+            Only {product.stock} left
+          </span>
         )}
 
         {/* Save / Wishlist toggle */}
