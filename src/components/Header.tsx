@@ -1224,7 +1224,10 @@ export function Header({
             >
               <Heart className={`w-5 h-5 stroke-[1.9] ${savedCount > 0 ? 'fill-white' : ''}`} />
               {savedCount > 0 && (
-                <span className="absolute top-1.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#018849] text-white text-[10px] font-bold flex items-center justify-center tabular-nums leading-none">
+                <span
+                  key={`saved-badge-${savedCount}`}
+                  className="absolute top-1.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#018849] text-white text-[10px] font-bold flex items-center justify-center tabular-nums leading-none anim-badge-bump"
+                >
                   {savedCount}
                 </span>
               )}
@@ -1242,8 +1245,9 @@ export function Header({
               >
                 <ShoppingBag className={`w-5 h-5 stroke-[1.9] ${bagCount > 0 ? 'fill-white text-white' : ''}`} />
                 <span
+                  key={`bag-badge-${bagCount}`}
                   className={`absolute top-[15px] inset-x-0 text-center text-[10px] font-extrabold tabular-nums leading-none pointer-events-none ${
-                    bagCount > 0 ? 'text-black' : 'text-white'
+                    bagCount > 0 ? 'text-black anim-badge-bump' : 'text-white'
                   }`}
                 >
                   {bagCount > 0 ? bagCount : ''}
@@ -1254,7 +1258,7 @@ export function Header({
                 <div
                   role="dialog"
                   aria-label="My Bag preview"
-                  className="fixed md:absolute inset-x-3 md:inset-x-auto md:right-0 top-[62px] md:top-[calc(100%+6px)] md:w-[360px] bg-white text-neutral-950 shadow-2xl border border-neutral-200 z-50"
+                  className="fixed md:absolute inset-x-3 md:inset-x-auto md:right-0 top-[62px] md:top-[calc(100%+6px)] md:w-[360px] bg-white text-neutral-950 shadow-2xl border border-neutral-200 z-50 anim-popover"
                 >
                   <div className="px-4 py-3.5 bg-[#eeeeee] flex items-center justify-between">
                     <p className="text-sm font-bold text-neutral-950 tabular-nums">
@@ -1285,7 +1289,11 @@ export function Header({
                     const remaining = Math.max(0, threshold - bagSubtotal);
                     const pct = Math.min(100, (bagSubtotal / threshold) * 100);
                     return (
-                      <div className="px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-[11px]">
+                      <div
+                        className={`px-4 py-2.5 bg-neutral-50 border-b border-neutral-200 text-[11px] ${
+                          remaining === 0 ? 'anim-shipping-done' : ''
+                        }`}
+                      >
                         <div className="flex items-center justify-between gap-2 font-semibold text-neutral-800 tabular-nums">
                           <span>
                             {remaining === 0
@@ -1701,11 +1709,11 @@ export function Header({
           role="dialog"
           aria-modal="true"
           aria-label="Mobile navigation menu"
-          className="md:hidden fixed inset-0 z-50 flex bg-black/55"
+          className="md:hidden fixed inset-0 z-50 flex bg-black/55 anim-backdrop"
           onClick={() => setMobileMenuOpen(false)}
         >
           <aside
-            className="w-[86%] max-w-[340px] bg-white h-full flex flex-col shadow-2xl overflow-hidden"
+            className="w-[86%] max-w-[340px] bg-white h-full flex flex-col shadow-2xl overflow-hidden anim-drawer-left"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Top Women / Men Tabs + Close */}
@@ -1912,11 +1920,11 @@ export function Header({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 anim-backdrop"
           onClick={() => setAppModalOpen(false)}
         >
           <div
-            className="w-full max-w-md bg-white p-7 space-y-4 relative text-neutral-950"
+            className="w-full max-w-md bg-white p-7 space-y-4 relative text-neutral-950 anim-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button

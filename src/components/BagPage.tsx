@@ -49,6 +49,7 @@ export function BagPage({
     promoApplied ? (appliedPromo?.code || settings.promoCode) : ''
   );
   const [promoError, setPromoError] = useState('');
+  const [promoShakeKey, setPromoShakeKey] = useState(0);
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [fitSizes, setFitSizes] = useState<Record<string, string>>({});
 
@@ -133,9 +134,11 @@ export function BagPage({
       const res = await onApplyPromo(promoInput, subtotal);
       if (!res.valid) {
         setPromoError(res.error || 'Invalid or inactive promo code.');
+        setPromoShakeKey((k) => k + 1);
       }
     } catch (err) {
       setPromoError(err instanceof Error ? err.message : 'Unable to verify promo code.');
+      setPromoShakeKey((k) => k + 1);
     } finally {
       setApplyingPromo(false);
     }
@@ -191,7 +194,11 @@ export function BagPage({
 
             {/* Free delivery bar */}
             {settings.showFreeShippingBar !== false && (
-              <div className="bg-white px-6 py-3.5 border border-neutral-200 text-xs">
+              <div
+                className={`bg-white px-6 py-3.5 border border-neutral-200 text-xs ${
+                  remaining === 0 ? 'anim-shipping-done' : ''
+                }`}
+              >
                 <div className="flex items-center gap-2 font-semibold text-neutral-800 tabular-nums">
                   <Truck className="w-4 h-4 text-[#018849] shrink-0" />
                   {remaining === 0
@@ -355,7 +362,10 @@ export function BagPage({
             </div>
 
             <form onSubmit={handlePromo} className="space-y-2">
-              <div className="flex gap-2">
+              <div
+                key={promoShakeKey > 0 ? `promo-${promoShakeKey}` : 'promo-init'}
+                className={`flex gap-2 ${promoShakeKey > 0 && promoError ? 'anim-shake' : ''}`}
+              >
                 <input
                   type="text"
                   value={promoInput}

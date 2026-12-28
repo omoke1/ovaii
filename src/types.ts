@@ -242,6 +242,7 @@ export interface CustomerUser {
   totalSpend: number;
   joinedAt: string;
   preferredDept: Department;
+  emailVerified?: boolean;
 }
 
 export interface CollectionItem {

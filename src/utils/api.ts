@@ -701,6 +701,13 @@ export const api = {
       auth: 'admin',
     }),
 
+  mergeCustomers: (primaryId: string, secondaryId: string) =>
+    apiRequest<{ customer: CustomerUser; removedId: string }>('/api/admin/customers/merge', {
+      method: 'POST',
+      body: { primaryId, secondaryId },
+      auth: 'admin',
+    }),
+
   // Settings & Resend Emails & DB Migration
   saveSettings: (patch: Partial<StoreSettings>) =>
     apiRequest<{ settings: StoreSettings }>('/api/admin/settings', {

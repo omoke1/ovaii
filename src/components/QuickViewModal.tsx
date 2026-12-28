@@ -77,14 +77,14 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4 anim-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={`Quick view: ${product.title}`}
       onClick={onClose}
     >
       <div
-        className="bg-white w-full max-w-3xl max-h-[90vh] overflow-y-auto grid grid-cols-1 md:grid-cols-2 shadow-2xl border border-neutral-200 relative"
+        className="bg-white w-full max-w-3xl max-h-[90vh] overflow-y-auto grid grid-cols-1 md:grid-cols-2 shadow-2xl border border-neutral-200 relative anim-modal"
         onClick={(e) => e.stopPropagation()}
       >
         <button

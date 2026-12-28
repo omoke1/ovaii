@@ -720,11 +720,11 @@ export function DepartmentView({
           role="dialog"
           aria-modal="true"
           aria-label="Filter products"
-          className="fixed inset-0 z-50 flex justify-end bg-black/45"
+          className="fixed inset-0 z-50 flex justify-end bg-black/45 anim-backdrop"
           onClick={() => setFilterDrawerOpen(false)}
         >
           <aside
-            className="w-full max-w-sm bg-white h-full flex flex-col shadow-xl"
+            className="w-full max-w-sm bg-white h-full flex flex-col shadow-xl anim-drawer-right"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-6 py-4 border-b border-neutral-200 flex items-center justify-between">

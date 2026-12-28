@@ -341,12 +341,14 @@ export function ProductDetailPage({
                   maxDurationSec={settings.videoMaxDurationSec ?? 7}
                 />
               ) : (
-                <SmartImage
-                  crop={currentSlide}
-                  alt={product.alt}
-                  loading="eager"
-                  className="w-full h-full"
-                />
+                <div key={currentSlide.src} className="w-full h-full anim-image-swap">
+                  <SmartImage
+                    crop={currentSlide}
+                    alt={product.alt}
+                    loading="eager"
+                    className="w-full h-full"
+                  />
+                </div>
               )}
 
               {/* Gallery Prev / Next Arrows */}
@@ -577,8 +579,8 @@ export function ProductDetailPage({
                     Out of stock in {selectedColour.name} · {selectedSize.split(' - ')[0]}
                   </span>
                 ) : isLowStock ? (
-                  <span className="inline-flex items-center gap-1.5 font-bold text-amber-800 bg-amber-50 border border-amber-300/80 px-2 py-0.5 tabular-nums">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-600" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1.5 bg-neutral-950 text-white text-[10px] font-extrabold uppercase tracking-[0.06em] px-2.5 py-1 tabular-nums">
+                    <span className="w-1.5 h-1.5 bg-white shrink-0" aria-hidden="true" />
                     Only {currentVariantStock} left in this size &amp; colour
                   </span>
                 ) : (
@@ -1033,11 +1035,11 @@ export function ProductDetailPage({
           role="dialog"
           aria-modal="true"
           aria-label="Product runway preview"
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4 anim-backdrop"
           onClick={() => setVideoOpen(false)}
         >
           <div
-            className="relative w-full max-w-md bg-neutral-950 text-white overflow-hidden"
+            className="relative w-full max-w-md bg-neutral-950 text-white overflow-hidden anim-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -1069,11 +1071,11 @@ export function ProductDetailPage({
           role="dialog"
           aria-modal="true"
           aria-label="Fit Assistant"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 anim-backdrop"
           onClick={() => setFitModalOpen(false)}
         >
           <div
-            className="w-full max-w-md bg-white p-6 space-y-5 relative"
+            className="w-full max-w-md bg-white p-6 space-y-5 relative anim-modal"
             onClick={(e) => e.stopPropagation()}
           >
             <button

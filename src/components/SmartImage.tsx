@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Shirt } from 'lucide-react';
 import type { ImageCrop } from '../types';
 
@@ -17,7 +17,19 @@ export function SmartImage({
   imgClassName = '',
   loading = 'lazy',
 }: SmartImageProps) {
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [crop.src]);
 
   if (failed) {
     return (
@@ -38,12 +50,16 @@ export function SmartImage({
   return (
     <div className={`relative overflow-hidden bg-[#f2f2f2] ${className}`}>
       <img
+        ref={imgRef}
         src={crop.src}
         alt={alt}
         loading={loading}
         referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
-        className={`w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${imgClassName}`}
+        className={`w-full h-full object-cover transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        } ${imgClassName}`}
         style={{
           objectPosition: crop.objectPosition ?? '50% 20%',
           transform: transformValue,

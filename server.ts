@@ -4014,6 +4014,104 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  app.post('/api/admin/customers/merge', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as { primaryId?: unknown; secondaryId?: unknown };
+    const primaryId = typeof body.primaryId === 'string' ? body.primaryId.trim() : '';
+    const secondaryId = typeof body.secondaryId === 'string' ? body.secondaryId.trim() : '';
+    if (!primaryId || !secondaryId || primaryId === secondaryId) {
+      res.status(400).json({ error: 'Select two different customers to merge.' });
+      return;
+    }
+
+    try {
+      const merged = await mutateStoreState((state) => {
+        const primary = state.customers.find((c) => c.id === primaryId);
+        const secondary = state.customers.find((c) => c.id === secondaryId);
+        if (!primary || !secondary) {
+          throw new Error('One or both customer records were not found.');
+        }
+
+        const primaryEmail = (primary.email ?? '').trim().toLowerCase();
+        const secondaryEmail = (secondary.email ?? '').trim().toLowerCase();
+
+        // Preserve verified login credentials if either record has them.
+        if (!primary.passwordHash && secondary.passwordHash) {
+          primary.passwordHash = secondary.passwordHash;
+          primary.tokenVersion = Math.max(primary.tokenVersion ?? 0, secondary.tokenVersion ?? 0);
+        }
+        primary.emailVerified = Boolean(primary.emailVerified || secondary.emailVerified);
+        if (!primaryEmail && secondaryEmail) primary.email = secondaryEmail;
+        if (!primary.phone && secondary.phone) primary.phone = secondary.phone;
+        if (!primary.address && secondary.address) primary.address = secondary.address;
+        if (!primary.city && secondary.city) primary.city = secondary.city;
+        if (!primary.postalCode && secondary.postalCode) primary.postalCode = secondary.postalCode;
+        if (secondary.tier === 'VIP') primary.tier = 'VIP';
+        if (secondary.notes) {
+          primary.notes = primary.notes
+            ? `${primary.notes}\nMerged note (${secondary.email || secondary.phone || secondary.name}): ${secondary.notes}`.slice(0, 500)
+            : secondary.notes.slice(0, 500);
+        }
+
+        // Deduplicate addresses by street+city.
+        const existingAddrs = Array.isArray(primary.addresses) ? primary.addresses : [];
+        const secondaryAddrs = Array.isArray(secondary.addresses) ? secondary.addresses : [];
+        const addrKeys = new Set(
+          existingAddrs.map((a) => `${(a.street ?? '').toLowerCase()}|${(a.city ?? '').toLowerCase()}`)
+        );
+        const combinedAddrs = [...existingAddrs];
+        for (const a of secondaryAddrs) {
+          const key = `${(a.street ?? '').toLowerCase()}|${(a.city ?? '').toLowerCase()}`;
+          if (!addrKeys.has(key)) {
+            addrKeys.add(key);
+            combinedAddrs.push({ ...a, isDefault: combinedAddrs.length === 0 });
+          }
+        }
+        primary.addresses = combinedAddrs;
+
+        // Union saved IDs & notifications.
+        primary.savedIds = Array.from(
+          new Set([...(primary.savedIds ?? []), ...(secondary.savedIds ?? [])])
+        );
+        const seenNotifs = new Set((primary.notifications ?? []).map((n) => n.id));
+        primary.notifications = [
+          ...(primary.notifications ?? []),
+          ...(secondary.notifications ?? []).filter((n) => !seenNotifs.has(n.id)),
+        ].slice(0, 50);
+
+        // Re-link orders & returns belonging to secondary email onto primary email (if primary has email).
+        const resolvedPrimaryEmail = (primary.email ?? '').trim().toLowerCase();
+        if (resolvedPrimaryEmail && secondaryEmail && secondaryEmail !== resolvedPrimaryEmail) {
+          state.orders = state.orders.map((o) =>
+            (o.email ?? '').trim().toLowerCase() === secondaryEmail
+              ? { ...o, email: resolvedPrimaryEmail }
+              : o
+          );
+          state.returns = state.returns.map((r) =>
+            (r.email ?? '').trim().toLowerCase() === secondaryEmail
+              ? { ...r, email: resolvedPrimaryEmail }
+              : r
+          );
+        }
+
+        state.customers = state.customers.filter((c) => c.id !== secondaryId);
+        syncCustomerOrderStats(state, primary);
+        appendActivity(
+          state,
+          `Merged duplicate customer ${secondary.name} into ${primary.name}`,
+          'order',
+          req.authUser!.name
+        );
+        return sanitizeCustomerForApi(primary);
+      });
+
+      res.json({ customer: merged, removedId: secondaryId });
+    } catch (err) {
+      res.status(404).json({
+        error: err instanceof Error ? err.message : 'Unable to merge customers.',
+      });
+    }
+  });
+
   // Store Settings & Email Templates
   const SETTINGS_FIELDS: ReadonlyArray<keyof StoreSettings> = [
     'storeName', 'storeEmail', 'storePhone', 'storeAddress', 'storeActive',

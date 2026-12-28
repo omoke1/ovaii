@@ -219,6 +219,12 @@ export default function App() {
     value: number;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [undoToast, setUndoToast] = useState<{
+    id: number;
+    message: string;
+    onUndo: () => void;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
 
   // Infrastructure status
   const [dbEngine, setDbEngine] = useState<'supabase' | 'local-store'>('local-store');
@@ -256,6 +262,9 @@ export default function App() {
     return () => {
       if (miniBagTimerRef.current !== null) {
         window.clearTimeout(miniBagTimerRef.current);
+      }
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
       }
     };
   }, []);
@@ -301,10 +310,23 @@ export default function App() {
   const [adminWorkspaceLoading, setAdminWorkspaceLoading] = useState<boolean>(false);
 
   const showToast = useCallback((msg: string) => {
+    setUndoToast(null);
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 2800);
+  }, []);
+
+  const showUndoToast = useCallback((message: string, onUndo: () => void) => {
+    setToast(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+    }
+    const id = Date.now();
+    setUndoToast({ id, message, onUndo });
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoToast((curr) => (curr?.id === id ? null : curr));
+    }, 4500);
   }, []);
 
   // Persist guest shopping bag, wishlist, and recent items locally
@@ -657,14 +679,29 @@ export default function App() {
       setSavedIds((prev) => {
         const already = prev.includes(productId);
         const next = already ? prev.filter((id) => id !== productId) : [productId, ...prev];
-        showToast(already ? 'Removed from Saved Items' : 'Saved for later');
+        if (already) {
+          showUndoToast(
+            prod ? `Removed ${prod.title} from Saved` : 'Removed from Saved Items',
+            () => {
+              setSavedIds((curr) => {
+                const restored = curr.includes(productId) ? curr : [productId, ...curr];
+                if (isSignedIn) {
+                  void api.saveCustomerSavedIds(restored).catch(() => {});
+                }
+                return restored;
+              });
+            }
+          );
+        } else {
+          showToast('Saved for later');
+        }
         if (isSignedIn) {
           void api.saveCustomerSavedIds(next).catch(() => {});
         }
         return next;
       });
     },
-    [isSignedIn, products, showToast]
+    [isSignedIn, products, showToast, showUndoToast]
   );
 
   const handleSubscribeRestock = useCallback(
@@ -826,8 +863,27 @@ export default function App() {
         });
       }
       setBag((prev) => prev.filter((i) => i.key !== key));
+      if (target) {
+        const prod = products.find((p) => p.id === target.productId);
+        showUndoToast(
+          prod ? `Removed ${prod.title} from bag` : 'Removed item from bag',
+          () => {
+            setBag((curr) => {
+              const existing = curr.find((i) => i.key === target.key);
+              if (existing) {
+                return curr.map((i) =>
+                  i.key === target.key
+                    ? { ...i, quantity: i.quantity + target.quantity }
+                    : i
+                );
+              }
+              return [target, ...curr];
+            });
+          }
+        );
+      }
     },
-    [products]
+    [products, showUndoToast]
   );
 
   const handleMoveToSaved = useCallback(
@@ -1345,6 +1401,20 @@ export default function App() {
     [showToast]
   );
 
+  const handleMergeUsers = useCallback(
+    async (primaryId: string, secondaryId: string) => {
+      const res = await api.mergeCustomers(primaryId, secondaryId);
+      setUsers((prev) =>
+        prev
+          .filter((u) => u.id !== res.removedId)
+          .map((u) => (u.id === res.customer.id ? res.customer : u))
+      );
+      showToast(`Merged customer into ${res.customer.name}`);
+      return res.customer;
+    },
+    [showToast]
+  );
+
   const handleUpdateSettings = useCallback(
     (patch: Partial<StoreSettings>) => {
       setSettings((prev) => ({
@@ -1739,7 +1809,10 @@ export default function App() {
   }, [searchQuery, products]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-neutral-950">
+    <div
+      className="min-h-screen flex flex-col bg-white text-neutral-950"
+      data-animations={settings.enableFlyAnimations === false ? 'off' : 'on'}
+    >
       {showStorefrontHeader && (
         <Header
           route={route}
@@ -2109,6 +2182,7 @@ export default function App() {
                 onAddUser={handleAddUser}
                 onUpdateUser={handleUpdateUser}
                 onRemoveUser={handleRemoveUser}
+                onMergeUsers={handleMergeUsers}
                 onUpdateSettings={handleUpdateSettings}
                 onMigrateCatalog={handleMigrateCatalog}
                 onDispatchesUpdated={setDispatches}
@@ -2320,11 +2394,36 @@ export default function App() {
 
       {settings.enableFlyAnimations !== false && <FlyToIconLayer />}
 
-      {toast && (
+      {undoToast && (
+        <div
+          key={undoToast.id}
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-neutral-950 text-white px-4 py-2.5 text-xs font-semibold tracking-[0.01em] shadow-lg flex items-center gap-3 max-w-[calc(100vw-2rem)] anim-fade-in"
+        >
+          <span className="truncate max-w-[240px] sm:max-w-xs">{undoToast.message}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const fn = undoToast.onUndo;
+              if (undoTimerRef.current !== null) {
+                window.clearTimeout(undoTimerRef.current);
+              }
+              setUndoToast(null);
+              fn();
+            }}
+            className="text-[#4ade80] hover:text-white font-extrabold uppercase tracking-[0.06em] underline underline-offset-2 shrink-0 cursor-pointer"
+          >
+            Undo
+          </button>
+        </div>
+      )}
+
+      {toast && !undoToast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-neutral-950 text-white px-5 py-2.5 text-xs font-semibold tracking-[0.01em] shadow-lg whitespace-nowrap"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-neutral-950 text-white px-5 py-2.5 text-xs font-semibold tracking-[0.01em] shadow-lg whitespace-nowrap anim-fade-in"
         >
           {toast}
         </div>

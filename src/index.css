@@ -87,3 +87,189 @@
   transform-origin: center;
   will-change: transform;
 }
+
+/* Restrained storefront motion utilities (short durations, small distances) */
+@keyframes ovaii-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ovaii-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ovaii-modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ovaii-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ovaii-drawer-left {
+  from {
+    opacity: 0.6;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ovaii-drawer-right {
+  from {
+    opacity: 0.6;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ovaii-badge-bump {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.2);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ovaii-heart-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.22);
+  }
+  75% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes ovaii-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  22% {
+    transform: translateX(-5px);
+  }
+  50% {
+    transform: translateX(5px);
+  }
+  78% {
+    transform: translateX(-3px);
+  }
+}
+
+@keyframes ovaii-image-swap {
+  from {
+    opacity: 0.65;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ovaii-shipping-done {
+  0% {
+    background-color: #e6f4ec;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.anim-backdrop {
+  animation: ovaii-backdrop-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-fade-in {
+  animation: ovaii-fade-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-modal {
+  animation: ovaii-modal-in 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-popover {
+  animation: ovaii-popover-in 165ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-origin: top right;
+}
+
+.anim-drawer-left {
+  animation: ovaii-drawer-left 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-drawer-right {
+  animation: ovaii-drawer-right 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anim-badge-bump {
+  animation: ovaii-badge-bump 230ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anim-heart-pop {
+  animation: ovaii-heart-pop 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anim-shake {
+  animation: ovaii-shake 280ms ease-in-out;
+}
+
+.anim-image-swap {
+  animation: ovaii-image-swap 200ms ease-out both;
+}
+
+.anim-shipping-done {
+  animation: ovaii-shipping-done 650ms ease-out;
+}
+
+/* Disable subtle UI animations when Admin turns off storefront motion */
+[data-animations="off"] .anim-backdrop,
+[data-animations="off"] .anim-fade-in,
+[data-animations="off"] .anim-modal,
+[data-animations="off"] .anim-popover,
+[data-animations="off"] .anim-drawer-left,
+[data-animations="off"] .anim-drawer-right,
+[data-animations="off"] .anim-badge-bump,
+[data-animations="off"] .anim-heart-pop,
+[data-animations="off"] .anim-shake,
+[data-animations="off"] .anim-image-swap,
+[data-animations="off"] .anim-shipping-done {
+  animation: none !important;
+}
+

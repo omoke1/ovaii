@@ -1000,7 +1000,7 @@ export function AccountPage({
                                     outOfStock
                                       ? 'text-rose-600'
                                       : lowStock
-                                        ? 'text-amber-700'
+                                        ? 'text-neutral-950'
                                         : 'text-[#018849]'
                                   }`}
                                 >

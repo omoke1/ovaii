@@ -1,4 +1,5 @@
-import { Eye, Heart } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Eye, Heart } from 'lucide-react';
 import type { Product, StoreCurrency } from '../types';
 import { formatMoney } from '../utils/layout';
 import { DropCountdown } from './DropCountdown';
@@ -40,6 +41,27 @@ export function ProductCard({
   const isOutOfStock = product.stock <= 0;
   const isLowStock =
     showLowStockBadges && !isOutOfStock && product.stock <= Math.max(1, lowStockThreshold);
+
+  const [heartPop, setHeartPop] = useState(false);
+  const [addedSize, setAddedSize] = useState<string | null>(null);
+  const prevSavedRef = useRef(isSaved);
+  const addedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!prevSavedRef.current && isSaved) {
+      setHeartPop(true);
+      const t = window.setTimeout(() => setHeartPop(false), 260);
+      prevSavedRef.current = isSaved;
+      return () => window.clearTimeout(t);
+    }
+    prevSavedRef.current = isSaved;
+  }, [isSaved]);
+
+  useEffect(() => {
+    return () => {
+      if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+    };
+  }, []);
 
   return (
     <article className="group flex flex-col h-full">
@@ -109,8 +131,8 @@ export function ProductCard({
           </span>
         )}
         {isLowStock && (
-          <span className="pointer-events-none absolute bottom-3 left-3 inline-flex items-center gap-1.5 bg-white/95 border border-amber-500/70 text-amber-800 text-[10px] font-extrabold uppercase tracking-[0.05em] px-2 py-1 z-10 lg:group-hover:opacity-0 transition-opacity tabular-nums">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-600" aria-hidden="true" />
+          <span className="pointer-events-none absolute bottom-3 left-3 inline-flex items-center gap-1.5 bg-white/95 border border-neutral-950 text-neutral-950 text-[10px] font-extrabold uppercase tracking-[0.06em] px-2 py-1 z-10 lg:group-hover:opacity-0 transition-opacity tabular-nums">
+            <span className="w-1.5 h-1.5 bg-neutral-950 shrink-0" aria-hidden="true" />
             Only {product.stock} left
           </span>
         )}
@@ -129,7 +151,7 @@ export function ProductCard({
           <Heart
             className={`w-4 h-4 transition-colors ${
               isSaved ? 'fill-neutral-950 text-neutral-950' : 'text-neutral-900'
-            }`}
+            } ${heartPop ? 'anim-heart-pop' : ''}`}
           />
         </button>
 
@@ -141,6 +163,7 @@ export function ProductCard({
           <div className="flex flex-wrap gap-1">
             {product.sizes.slice(0, 5).map((size) => {
               const short = size.split(' - ')[0];
+              const isJustAdded = addedSize === size;
               return (
                 <button
                   key={size}
@@ -148,10 +171,17 @@ export function ProductCard({
                   onClick={(e) => {
                     e.stopPropagation();
                     onQuickAdd(product, size);
+                    setAddedSize(size);
+                    if (addedTimerRef.current) window.clearTimeout(addedTimerRef.current);
+                    addedTimerRef.current = window.setTimeout(() => setAddedSize(null), 900);
                   }}
-                  className="min-w-[34px] h-8 px-2 text-[11px] font-bold bg-white border border-neutral-300 text-neutral-950 hover:bg-neutral-950 hover:text-white hover:border-neutral-950 transition-colors whitespace-nowrap"
+                  className={`min-w-[34px] h-8 px-2 text-[11px] font-bold border transition-colors whitespace-nowrap inline-flex items-center justify-center ${
+                    isJustAdded
+                      ? 'bg-[#018849] border-[#018849] text-white'
+                      : 'bg-white border-neutral-300 text-neutral-950 hover:bg-neutral-950 hover:text-white hover:border-neutral-950'
+                  }`}
                 >
-                  {short}
+                  {isJustAdded ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : short}
                 </button>
               );
             })}

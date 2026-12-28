@@ -52,6 +52,8 @@ export function ProductImageUploader({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [dragActive, setDragActive] = useState(false);
+  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
 
@@ -159,6 +161,22 @@ export function ProductImageUploader({
     const next = [...photos];
     const [moved] = next.splice(index, 1);
     next.splice(target, 0, moved);
+    onChange(next);
+  };
+
+  const reorderPhoto = (fromIndex: number, toIndex: number) => {
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= photos.length ||
+      toIndex >= photos.length
+    ) {
+      return;
+    }
+    const next = [...photos];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
     onChange(next);
   };
 
@@ -300,19 +318,57 @@ export function ProductImageUploader({
 
       {/* Photo Grid Preview */}
       {photos.length > 0 && (
-        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+        <div className="space-y-1.5">
+          {photos.length > 1 && (
+            <p className="text-[11px] text-neutral-500">
+              Drag photos to reorder — the first photo is used as the main image.
+            </p>
+          )}
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
           {photos.map((src, idx) => (
             <div
               key={`${idx}-${src.slice(0, 28)}`}
-              className={`group relative border bg-neutral-100 overflow-hidden ${
-                idx === 0 ? 'border-neutral-950 ring-1 ring-neutral-950' : 'border-neutral-200'
-              }`}
+              draggable
+              onDragStart={(e) => {
+                setDraggingIdx(idx);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/x-photo-idx', String(idx));
+              }}
+              onDragOver={(e) => {
+                if (draggingIdx === null) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverIdx !== idx) setDragOverIdx(idx);
+              }}
+              onDragLeave={() => {
+                if (dragOverIdx === idx) setDragOverIdx(null);
+              }}
+              onDrop={(e) => {
+                if (draggingIdx === null) return;
+                e.preventDefault();
+                e.stopPropagation();
+                reorderPhoto(draggingIdx, idx);
+                setDraggingIdx(null);
+                setDragOverIdx(null);
+              }}
+              onDragEnd={() => {
+                setDraggingIdx(null);
+                setDragOverIdx(null);
+              }}
+              className={`group relative border bg-neutral-100 overflow-hidden cursor-grab active:cursor-grabbing transition-[opacity,border-color,transform] duration-150 ${
+                dragOverIdx === idx && draggingIdx !== idx
+                  ? 'border-[#018849] ring-2 ring-[#018849] scale-[1.02]'
+                  : idx === 0
+                    ? 'border-neutral-950 ring-1 ring-neutral-950'
+                    : 'border-neutral-200'
+              } ${draggingIdx === idx ? 'opacity-50' : 'opacity-100'}`}
             >
-              <div className="aspect-[3/4] w-full overflow-hidden">
+              <div className="aspect-[3/4] w-full overflow-hidden pointer-events-none">
                 <img
                   src={src}
                   alt={`Product photo ${idx + 1}`}
                   className="w-full h-full object-cover object-top"
+                  draggable={false}
                 />
               </div>
 
@@ -369,6 +425,7 @@ export function ProductImageUploader({
               </div>
             </div>
           ))}
+          </div>
         </div>
       )}
     </div>

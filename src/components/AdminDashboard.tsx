@@ -172,6 +172,7 @@ interface AdminDashboardProps {
   onAddUser: (user: CustomerUser) => void;
   onUpdateUser: (id: string, patch: Partial<CustomerUser>) => void;
   onRemoveUser: (id: string) => void;
+  onMergeUsers?: (primaryId: string, secondaryId: string) => Promise<CustomerUser>;
   onUpdateSettings: (patch: Partial<StoreSettings>) => void;
   onMigrateCatalog?: () => Promise<void> | void;
   onDispatchesUpdated?: (dispatches: NotificationDispatch[]) => void;
@@ -310,6 +311,7 @@ export function AdminDashboard({
   onAddUser,
   onUpdateUser,
   onRemoveUser,
+  onMergeUsers,
   onUpdateSettings,
   onMigrateCatalog,
   onDispatchesUpdated,
@@ -408,6 +410,7 @@ export function AdminDashboard({
   const [productStatusFilter, setProductStatusFilter] = useState<'All' | ProductStatus>('All');
   const [productStockFilter, setProductStockFilter] = useState<'All' | 'Low' | 'Out'>('All');
   const [sendingLowStockAlert, setSendingLowStockAlert] = useState(false);
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [productPage, setProductPage] = useState(1);
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
@@ -475,9 +478,13 @@ export function AdminDashboard({
 
   // Customers state
   const [customerQuery, setCustomerQuery] = useState('');
-  const [customerFilter, setCustomerFilter] = useState<'all' | 'new' | 'returning'>('all');
+  const [customerFilter, setCustomerFilter] = useState<'all' | 'guest' | 'verified' | 'returning' | 'vip'>('all');
   const [customerPage, setCustomerPage] = useState(1);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [mergeSelectedIds, setMergeSelectedIds] = useState<string[]>([]);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergePrimaryId, setMergePrimaryId] = useState<string>('');
+  const [mergingCustomers, setMergingCustomers] = useState(false);
   const [cuName, setCuName] = useState('');
   const [cuEmail, setCuEmail] = useState('');
   const [cuPhone, setCuPhone] = useState('');
@@ -591,8 +598,10 @@ export function AdminDashboard({
   const filteredCustomers = useMemo(() => {
     const q = customerQuery.trim().toLowerCase();
     return users.filter((u) => {
-      if (customerFilter === 'new' && u.ordersCount > 1) return false;
+      if (customerFilter === 'guest' && u.emailVerified) return false;
+      if (customerFilter === 'verified' && !u.emailVerified) return false;
       if (customerFilter === 'returning' && u.ordersCount <= 1) return false;
+      if (customerFilter === 'vip' && u.tier !== 'VIP') return false;
       if (q && !`${u.name} ${u.email} ${u.phone ?? ''}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -2077,10 +2086,95 @@ export function AdminDashboard({
                   </div>
                 </div>
 
+                {selectedProductIds.length > 0 && (
+                  <div className="bg-neutral-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs anim-fade-in">
+                    <span className="font-bold tabular-nums">
+                      {selectedProductIds.length} product{selectedProductIds.length === 1 ? '' : 's'} selected
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectedProductIds.forEach((id) => onUpdateProduct(id, { status: 'Published' }));
+                          flashSaved(`Published ${selectedProductIds.length} product(s)`);
+                          setSelectedProductIds([]);
+                        }}
+                        className="h-8 px-3 bg-[#018849] hover:bg-[#006d3a] text-white font-bold uppercase tracking-[0.04em]"
+                      >
+                        Publish
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectedProductIds.forEach((id) => onUpdateProduct(id, { status: 'Draft' }));
+                          flashSaved(`Moved ${selectedProductIds.length} product(s) to Draft`);
+                          setSelectedProductIds([]);
+                        }}
+                        className="h-8 px-3 bg-white/15 hover:bg-white/25 text-white font-bold uppercase tracking-[0.04em]"
+                      >
+                        Set Draft
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectedProductIds.forEach((id) => {
+                            const prod = products.find((p) => p.id === id);
+                            if (prod) onUpdateProduct(id, { stock: prod.stock + 10 });
+                          });
+                          flashSaved(`Added +10 stock to ${selectedProductIds.length} product(s)`);
+                          setSelectedProductIds([]);
+                        }}
+                        className="h-8 px-3 bg-white/15 hover:bg-white/25 text-white font-bold tabular-nums"
+                      >
+                        +10 Stock
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectedProductIds.forEach((id) => onUpdateProduct(id, { stock: 0 }));
+                          flashSaved(`Marked ${selectedProductIds.length} product(s) out of stock`);
+                          setSelectedProductIds([]);
+                        }}
+                        className="h-8 px-3 bg-rose-600/90 hover:bg-rose-600 text-white font-bold uppercase tracking-[0.04em]"
+                      >
+                        Zero Stock
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProductIds([])}
+                        className="h-8 px-2 text-neutral-300 hover:text-white font-bold"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-white border border-neutral-200 overflow-x-auto">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-neutral-50 text-[11px] uppercase tracking-[0.05em] text-neutral-500 border-b border-neutral-200">
                       <tr>
+                        <th className="pl-4 pr-1 py-3 w-8">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible products"
+                            checked={
+                              pagedProducts.length > 0 &&
+                              pagedProducts.every((p) => selectedProductIds.includes(p.id))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedProductIds((prev) =>
+                                  Array.from(new Set([...prev, ...pagedProducts.map((p) => p.id)]))
+                                );
+                              } else {
+                                const pageIds = new Set(pagedProducts.map((p) => p.id));
+                                setSelectedProductIds((prev) => prev.filter((id) => !pageIds.has(id)));
+                              }
+                            }}
+                            className="w-4 h-4 accent-neutral-950"
+                          />
+                        </th>
                         <th className="px-4 py-3">Product</th>
                         <th className="px-4 py-3">SKU</th>
                         <th className="px-4 py-3">Category</th>
@@ -2092,7 +2186,22 @@ export function AdminDashboard({
                     </thead>
                     <tbody className="divide-y divide-neutral-200">
                       {pagedProducts.map((p) => (
-                        <tr key={p.id} className="hover:bg-neutral-50">
+                        <tr key={p.id} className={`hover:bg-neutral-50 ${selectedProductIds.includes(p.id) ? 'bg-neutral-50' : ''}`}>
+                          <td className="pl-4 pr-1 py-3 w-8">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${p.title}`}
+                              checked={selectedProductIds.includes(p.id)}
+                              onChange={(e) => {
+                                setSelectedProductIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, p.id]
+                                    : prev.filter((id) => id !== p.id)
+                                );
+                              }}
+                              className="w-4 h-4 accent-neutral-950"
+                            />
+                          </td>
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-3 min-w-[200px]">
                               <div className="w-10 aspect-[3/4] bg-[#f2f2f2] shrink-0 overflow-hidden">
@@ -2797,22 +2906,28 @@ export function AdminDashboard({
                         className="w-full h-10 pl-9 pr-3 border border-neutral-300 bg-white text-sm"
                       />
                     </div>
-                    <div className="inline-flex border border-neutral-300 bg-white">
-                      {(['all', 'new', 'returning'] as const).map((f) => (
+                    <div className="inline-flex border border-neutral-300 bg-white overflow-x-auto">
+                      {([
+                        { id: 'all', label: 'All' },
+                        { id: 'guest', label: 'Guests' },
+                        { id: 'verified', label: 'Verified' },
+                        { id: 'returning', label: 'Repeat' },
+                        { id: 'vip', label: 'VIP' },
+                      ] as const).map((f) => (
                         <button
-                          key={f}
+                          key={f.id}
                           type="button"
                           onClick={() => {
-                            setCustomerFilter(f);
+                            setCustomerFilter(f.id);
                             setCustomerPage(1);
                           }}
-                          className={`px-3 text-xs font-bold capitalize ${
-                            customerFilter === f
+                          className={`px-3 h-10 text-xs font-bold whitespace-nowrap ${
+                            customerFilter === f.id
                               ? 'bg-neutral-950 text-white'
                               : 'text-neutral-700 hover:bg-neutral-50'
                           }`}
                         >
-                          {f}
+                          {f.label}
                         </button>
                       ))}
                     </div>
@@ -2889,10 +3004,42 @@ export function AdminDashboard({
                     </button>
                   </form>
 
-                  <div className="lg:col-span-8 bg-white border border-neutral-200 overflow-x-auto">
+                  <div className="lg:col-span-8 space-y-2.5">
+                    {mergeSelectedIds.length > 0 && (
+                      <div className="bg-neutral-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs anim-fade-in">
+                        <span className="font-bold">
+                          {mergeSelectedIds.length === 1
+                            ? 'Select 1 more customer to merge duplicates'
+                            : '2 customers selected for merge'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {mergeSelectedIds.length === 2 && onMergeUsers && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMergePrimaryId(mergeSelectedIds[0]);
+                                setMergeModalOpen(true);
+                              }}
+                              className="h-8 px-3 bg-[#018849] hover:bg-[#006d3a] text-white font-bold uppercase tracking-[0.04em]"
+                            >
+                              Merge selected
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setMergeSelectedIds([])}
+                            className="h-8 px-2 text-neutral-300 hover:text-white font-bold"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="bg-white border border-neutral-200 overflow-x-auto">
                     <table className="w-full text-sm text-left">
                       <thead className="bg-neutral-50 text-[11px] uppercase tracking-[0.05em] text-neutral-500 border-b border-neutral-200">
                         <tr>
+                          <th className="pl-4 pr-1 py-3 w-8" aria-label="Select to merge" />
                           <th className="px-4 py-3">Customer</th>
                           <th className="px-4 py-3">Orders</th>
                           <th className="px-4 py-3">Spent</th>
@@ -2901,11 +3048,48 @@ export function AdminDashboard({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-neutral-200">
-                        {pagedCustomers.map((u) => (
-                          <tr key={u.id} className="hover:bg-neutral-50">
+                        {pagedCustomers.map((u) => {
+                          const isMergePicked = mergeSelectedIds.includes(u.id);
+                          const disableMergePick = !isMergePicked && mergeSelectedIds.length >= 2;
+                          return (
+                          <tr key={u.id} className={`hover:bg-neutral-50 ${isMergePicked ? 'bg-neutral-50' : ''}`}>
+                            <td className="pl-4 pr-1 py-3 w-8">
+                              <input
+                                type="checkbox"
+                                checked={isMergePicked}
+                                disabled={disableMergePick}
+                                aria-label={`Select ${u.name} to merge`}
+                                onChange={(e) => {
+                                  setMergeSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, u.id].slice(0, 2)
+                                      : prev.filter((id) => id !== u.id)
+                                  );
+                                }}
+                                className="w-4 h-4 accent-neutral-950 disabled:opacity-40"
+                              />
+                            </td>
                             <td className="px-4 py-3 whitespace-nowrap">
-                              <p className="font-bold text-neutral-950">{u.name}</p>
-                              <p className="text-[11px] text-neutral-500">{u.email}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-bold text-neutral-950">{u.name}</p>
+                                {u.tier === 'VIP' && (
+                                  <span className="px-1.5 py-0.5 bg-neutral-950 text-white text-[9px] font-extrabold uppercase tracking-[0.04em]">
+                                    VIP
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.04em] ${
+                                    u.emailVerified
+                                      ? 'bg-[#e6f4ec] text-[#0c5d37]'
+                                      : 'bg-neutral-100 text-neutral-600'
+                                  }`}
+                                >
+                                  {u.emailVerified ? 'Verified' : 'Guest'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-neutral-500">
+                                {u.email || u.phone || 'No contact'}
+                              </p>
                             </td>
                             <td className="px-4 py-3 tabular-nums">{u.ordersCount}</td>
                             <td className="px-4 py-3 font-bold tabular-nums">
@@ -2942,7 +3126,8 @@ export function AdminDashboard({
                               </button>
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                     <PaginationBar
@@ -2951,6 +3136,7 @@ export function AdminDashboard({
                       pageSize={pageSize}
                       onPageChange={setCustomerPage}
                     />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -5298,6 +5484,100 @@ export function AdminDashboard({
           onCancel={() => setConfirmState(null)}
         />
       )}
+
+      {/* Duplicate Customer Merge Modal */}
+      {mergeModalOpen && mergeSelectedIds.length === 2 && (() => {
+        const pair = mergeSelectedIds
+          .map((id) => users.find((u) => u.id === id))
+          .filter((u): u is CustomerUser => Boolean(u));
+        if (pair.length !== 2) return null;
+        const primary = pair.find((u) => u.id === mergePrimaryId) ?? pair[0];
+        const secondary = pair.find((u) => u.id !== primary.id) ?? pair[1];
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Merge duplicate customers"
+            className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 anim-backdrop"
+            onClick={() => !mergingCustomers && setMergeModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-md bg-white p-6 space-y-4 border border-neutral-200 shadow-2xl anim-modal"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="text-base font-extrabold uppercase tracking-[0.04em] text-neutral-950">
+                Merge duplicate customers
+              </h3>
+              <p className="text-xs text-neutral-600 leading-relaxed">
+                Pick which profile to keep. Orders, returns, addresses, saved items, and verified login status from the other record will be combined into it.
+              </p>
+              <div className="space-y-2">
+                {pair.map((cand) => {
+                  const isKeep = cand.id === primary.id;
+                  return (
+                    <button
+                      key={cand.id}
+                      type="button"
+                      onClick={() => setMergePrimaryId(cand.id)}
+                      className={`w-full text-left p-3 border transition-colors ${
+                        isKeep
+                          ? 'border-neutral-950 bg-neutral-50'
+                          : 'border-neutral-200 hover:border-neutral-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-neutral-950">{cand.name}</span>
+                        <span
+                          className={`text-[10px] font-extrabold uppercase tracking-[0.05em] px-2 py-0.5 ${
+                            isKeep ? 'bg-neutral-950 text-white' : 'bg-neutral-100 text-neutral-600'
+                          }`}
+                        >
+                          {isKeep ? 'Keep' : 'Merge & Remove'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-neutral-500 mt-0.5">
+                        {cand.email || cand.phone || 'No email'} · {cand.ordersCount} order(s) ·{' '}
+                        {formatMoney(cand.totalSpend, settings.currency)}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={mergingCustomers}
+                  onClick={() => setMergeModalOpen(false)}
+                  className="h-9 px-4 border border-neutral-300 text-xs font-bold text-neutral-800 hover:border-neutral-950"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={mergingCustomers || !onMergeUsers}
+                  onClick={async () => {
+                    if (!onMergeUsers) return;
+                    setMergingCustomers(true);
+                    try {
+                      await onMergeUsers(primary.id, secondary.id);
+                      setMergeSelectedIds([]);
+                      setMergeModalOpen(false);
+                      flashSaved(`Merged ${secondary.name} into ${primary.name}`);
+                    } catch (err) {
+                      flashSaved(err instanceof Error ? err.message : 'Unable to merge customers');
+                    } finally {
+                      setMergingCustomers(false);
+                    }
+                  }}
+                  className="h-9 px-4 bg-[#018849] hover:bg-[#006d3a] disabled:opacity-60 text-white text-xs font-extrabold uppercase tracking-[0.05em]"
+                >
+                  {mergingCustomers ? 'Merging...' : 'Confirm merge'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <AdminCsvImportModal
         open={csvImportOpen}
