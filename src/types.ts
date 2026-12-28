@@ -62,6 +62,7 @@ export interface AnalyticsData {
   addToBagClicks: number;
   checkoutStarts: number;
   searchCount: number;
+  imageSearchCount?: number;
   productClickMap: Record<string, number>;
 }
 
@@ -136,6 +137,10 @@ export interface Product {
   videoUrl?: string;
   videoStartSec?: number;
   videoEndSec?: number;
+  isPreOrder?: boolean;
+  dropDateIso?: string;
+  dropLabel?: string;
+  earlyAccessOnly?: boolean;
 }
 
 export interface CartItem {
@@ -179,7 +184,14 @@ export interface OrderRecord {
     image: ImageCrop;
   }>;
   placedAt: string;
+  createdAtIso?: string;
   status: OrderStatus;
+  currency?: StoreCurrency;
+  expectedMinorAmount?: number;
+  paymentMethod?: 'card' | 'paypal' | 'bank' | 'paystack';
+  paymentSessionId?: string;
+  expiresAtIso?: string;
+  stockReleased?: boolean;
   trackingNumber?: string;
   courier?: string;
   courierId?: string;
@@ -281,10 +293,79 @@ export interface MarketingCampaign {
 export interface EmailBroadcast {
   id: string;
   subject: string;
+  body?: string;
   audience: 'All Subscribers' | 'VIP Customers' | 'Abandoned Carts';
   sentAt: string;
   recipients: number;
+  sentCount?: number;
+  failedCount?: number;
+  deliveryProvider?: 'resend' | 'unconfigured';
   openRate: string;
+}
+
+export interface RestockAlertRecord {
+  id: string;
+  productId: string;
+  productTitle: string;
+  size?: string;
+  email: string;
+  createdAtIso: string;
+  notified: boolean;
+  notifiedAtIso?: string;
+}
+
+export interface DropWaitlistRecord {
+  id: string;
+  productId: string;
+  productTitle: string;
+  email: string;
+  createdAtIso: string;
+  notified: boolean;
+  notifiedAtIso?: string;
+}
+
+export interface LookbookItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  description?: string;
+  coverImage: string;
+  department: DepartmentScope;
+  productIds: string[];
+  bundleDiscountPercent: number;
+  featured?: boolean;
+  status: 'Active' | 'Hidden';
+}
+
+export interface SupportInquiryReply {
+  id: string;
+  sender: 'customer' | 'admin';
+  authorName: string;
+  message: string;
+  sentAt: string;
+}
+
+export interface SupportInquiry {
+  id: string;
+  orderNumber?: string;
+  customerName: string;
+  email: string;
+  subject: string;
+  message: string;
+  status: 'Open' | 'Replied' | 'Closed';
+  createdAt: string;
+  createdAtIso: string;
+  replies: SupportInquiryReply[];
+}
+
+export interface ImageSearchAttributes {
+  department: 'women' | 'men' | 'unisex';
+  category: string;
+  productType: string;
+  primaryColors: string[];
+  style: string;
+  keywords: string[];
+  summary: string;
 }
 
 export interface AbandonedCartRecord {
@@ -294,14 +375,16 @@ export interface AbandonedCartRecord {
   itemsSummary: string;
   value: number;
   leftAt: string;
+  leftAtIso?: string;
   reminded: boolean;
+  remindedAtIso?: string;
 }
 
 export interface ActivityEntry {
   id: string;
   actor: string;
   action: string;
-  category: 'order' | 'product' | 'team' | 'marketing' | 'settings' | 'collection' | 'category' | 'cms';
+  category: 'order' | 'product' | 'team' | 'marketing' | 'settings' | 'collection' | 'category' | 'cms' | 'lookbook' | 'support';
   timestamp: string;
 }
 
@@ -312,6 +395,14 @@ export interface StoreSettings {
   storeAddress?: string;
   storeActive: boolean;
   currency: StoreCurrency;
+  exchangeRates?: {
+    GBP: number;
+    NGN: number;
+  };
+  unpaidOrderHoldMinutes?: number;
+  bankTransferInstructions?: string;
+  abandonedCartAutoEmailEnabled?: boolean;
+  abandonedCartDelayHours?: number;
   taxRatePercent: number;
   taxIncludedInPrices?: boolean;
   promoBannerText: string;
@@ -323,6 +414,7 @@ export interface StoreSettings {
   shippingZones?: string;
   paymentProvider?: string;
   allowCardPayments?: boolean;
+  allowPaystack?: boolean;
   allowPayPal?: boolean;
   allowBankTransfer?: boolean;
   requireAccountCheckout?: boolean;
@@ -348,6 +440,15 @@ export interface StoreSettings {
   videoMaxDurationSec?: number;
   enableFitPairing?: boolean;
   fitPairingCount?: number;
+  enableQuickView?: boolean;
+  enableImageSearch?: boolean;
+  autoDetectCurrency?: boolean;
+  enableSupportWidget?: boolean;
+  supportWidgetLabel?: string;
+  enablePwaBanner?: boolean;
+  pwaPromptHeadline?: string;
+  pwaPromptSubtext?: string;
+  lookbookDefaultDiscountPercent?: number;
   hideHeaderInAdmin?: boolean;
   hideFooterInAdmin?: boolean;
   hideHeaderInAccount?: boolean;

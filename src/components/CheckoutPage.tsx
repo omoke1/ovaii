@@ -22,6 +22,7 @@ import type {
   CartItem,
   CourierPartner,
   CustomerProfile,
+  LookbookItem,
   OrderRecord,
   Product,
   RoutePath,
@@ -32,6 +33,7 @@ import { SmartImage } from './SmartImage';
 interface CheckoutPageProps {
   products: Product[];
   couriers?: CourierPartner[];
+  lookbooks?: LookbookItem[];
   settings: StoreSettings;
   items: CartItem[];
   promoApplied: boolean;
@@ -40,6 +42,8 @@ interface CheckoutPageProps {
   customerProfile?: CustomerProfile;
   stripeConfigured?: boolean;
   stripeMode?: 'test' | 'live' | 'unconfigured';
+  paystackConfigured?: boolean;
+  paystackMode?: 'test' | 'live' | 'unconfigured';
   onPlaceOrder: (order: OrderRecord, emailDelivery: EmailDeliveryResult) => void;
   onStripeConfirmed?: (order: OrderRecord, emailDelivery?: EmailDeliveryResult) => void;
   onNavigate: (route: RoutePath) => void;
@@ -48,6 +52,7 @@ interface CheckoutPageProps {
 export function CheckoutPage({
   products,
   couriers = INITIAL_COURIERS,
+  lookbooks = [],
   settings,
   items,
   promoApplied,
@@ -56,6 +61,8 @@ export function CheckoutPage({
   customerProfile,
   stripeConfigured = false,
   stripeMode = 'unconfigured',
+  paystackConfigured = false,
+  paystackMode = 'unconfigured',
   onPlaceOrder,
   onStripeConfirmed,
   onNavigate,
@@ -65,6 +72,16 @@ export function CheckoutPage({
   const defaultCourier =
     availableCouriers.find((c) => c.isDefaultStandard) ?? availableCouriers[0];
 
+  const enabledPaymentMethods = (
+    [
+      settings.allowCardPayments !== false ? 'card' : null,
+      settings.allowPaystack || paystackConfigured ? 'paystack' : null,
+      settings.allowPayPal ? 'paypal' : null,
+      settings.allowBankTransfer !== false ? 'bank' : null,
+    ].filter(Boolean) as Array<'card' | 'paystack' | 'paypal' | 'bank'>
+  );
+  const firstEnabledPayment: 'card' | 'paystack' | 'paypal' | 'bank' = enabledPaymentMethods[0] ?? 'card';
+
   const [customerName, setCustomerName] = useState(customerProfile?.name ?? '');
   const [email, setEmail] = useState(customerProfile?.email ?? '');
   const [phone, setPhone] = useState(customerProfile?.phone ?? '');
@@ -72,28 +89,38 @@ export function CheckoutPage({
   const [city, setCity] = useState(customerProfile?.city ?? '');
   const [postalCode, setPostalCode] = useState(customerProfile?.postalCode ?? '');
   const [selectedCourierId, setSelectedCourierId] = useState<string>(defaultCourier?.id ?? '');
-  const [paymentMethod, setPaymentMethod] = useState<'card' | 'paypal' | 'bank'>('card');
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'paystack' | 'paypal' | 'bank'>(firstEnabledPayment);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<OrderRecord | null>(null);
   const [pendingStripeOrder, setPendingStripeOrder] = useState<OrderRecord | null>(null);
+  const [pendingPaystackOrder, setPendingPaystackOrder] = useState<OrderRecord | null>(null);
   const [verifyingStripe, setVerifyingStripe] = useState(false);
+  const [verifyingProvider, setVerifyingProvider] = useState<'Stripe' | 'Paystack'>('Stripe');
+
+  useEffect(() => {
+    if (enabledPaymentMethods.length > 0 && !enabledPaymentMethods.includes(paymentMethod)) {
+      setPaymentMethod(enabledPaymentMethods[0]);
+    }
+  }, [enabledPaymentMethods.join(','), paymentMethod]);
 
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const sessionId = params.get('stripe_session');
+      const paystackRef = params.get('paystack_ref') || params.get('reference');
       const orderNum = params.get('order');
       const cancelled = params.get('cancelled');
 
       if (cancelled === '1') {
         setSubmitError(
-          `Stripe checkout was cancelled${orderNum ? ` for order #${orderNum}` : ''}. Your order remains pending payment.`
+          `Checkout was cancelled${orderNum ? ` for order #${orderNum}` : ''}. Your order remains pending payment.`
         );
         return;
       }
 
       if (sessionId && orderNum) {
+        setVerifyingProvider('Stripe');
         setVerifyingStripe(true);
         void api
           .confirmStripeSession({ sessionId, orderNumber: orderNum })
@@ -107,6 +134,27 @@ export function CheckoutPage({
           .catch((err) => {
             setSubmitError(
               err instanceof Error ? err.message : 'Unable to confirm Stripe payment.'
+            );
+          })
+          .finally(() => setVerifyingStripe(false));
+        return;
+      }
+
+      if (paystackRef && orderNum) {
+        setVerifyingProvider('Paystack');
+        setVerifyingStripe(true);
+        void api
+          .confirmPaystackPayment({ reference: paystackRef, orderNumber: orderNum })
+          .then((res) => {
+            if (res.verified && res.order) {
+              setConfirmedOrder(res.order);
+              onStripeConfirmed?.(res.order, res.emailDelivery);
+              window.history.replaceState({}, '', '/checkout');
+            }
+          })
+          .catch((err) => {
+            setSubmitError(
+              err instanceof Error ? err.message : 'Unable to confirm Paystack payment.'
             );
           })
           .finally(() => setVerifyingStripe(false));
@@ -132,15 +180,43 @@ export function CheckoutPage({
     (sum, entry) => sum + entry.product.price * entry.quantity,
     0
   );
-  const discount = promoApplied
+  const promoDiscount = promoApplied
     ? appliedPromo
       ? appliedPromo.type === 'percent'
         ? subtotal * (appliedPromo.value / 100)
         : Math.min(subtotal, appliedPromo.value)
       : subtotal * (settings.promoDiscountPercent / 100)
     : 0;
+  const cartProductIds = new Set(detailedItems.map((i) => i.productId));
+  let matchedLookbook: LookbookItem | null = null;
+  let bundleDiscount = 0;
+  for (const lb of lookbooks) {
+    if (lb.status !== 'Active' || lb.bundleDiscountPercent <= 0 || lb.productIds.length === 0) continue;
+    if (lb.productIds.every((pid) => cartProductIds.has(pid))) {
+      const lookSum = lb.productIds.reduce((sum, pid) => {
+        const entry = detailedItems.find((e) => e.productId === pid);
+        return sum + (entry ? entry.product.price : 0);
+      }, 0);
+      const pct = Math.min(50, Math.max(0, Number(lb.bundleDiscountPercent) || 0));
+      const candidate = Number((lookSum * (pct / 100)).toFixed(2));
+      if (candidate > bundleDiscount) {
+        bundleDiscount = candidate;
+        matchedLookbook = lb;
+      }
+    }
+  }
+  const usingBundleDiscount = bundleDiscount > promoDiscount;
+  const discount = Math.min(subtotal, Math.max(promoDiscount, bundleDiscount));
   const resolvedPromoCode = appliedPromo?.code || appliedPromoCode || settings.promoCode;
   const afterDiscount = Math.max(0, subtotal - discount);
+  const taxRate = Math.max(0, Number(settings.taxRatePercent) || 0);
+  const taxIncluded = settings.taxIncludedInPrices !== false;
+  const taxAmount =
+    taxRate > 0
+      ? taxIncluded
+        ? afterDiscount - afterDiscount / (1 + taxRate / 100)
+        : afterDiscount * (taxRate / 100)
+      : 0;
   const isFreeStandard =
     selectedCourier &&
     !selectedCourier.supportsExpress &&
@@ -165,6 +241,8 @@ export function CheckoutPage({
 
       if (paymentMethod === 'card' && stripeConfigured && pendingStripeOrder) {
         createdOrder = pendingStripeOrder;
+      } else if (paymentMethod === 'paystack' && paystackConfigured && pendingPaystackOrder) {
+        createdOrder = pendingPaystackOrder;
       } else {
         const res = await api.placeOrder({
           customerName: customerName.trim(),
@@ -176,6 +254,7 @@ export function CheckoutPage({
           courierId: selectedCourier?.id,
           paymentMethod,
           promoCode: promoApplied ? resolvedPromoCode : undefined,
+          lookbookIds: matchedLookbook ? [matchedLookbook.id] : undefined,
           items: detailedItems.map((entry) => ({
             productId: entry.productId,
             colourId: entry.colourId,
@@ -189,6 +268,9 @@ export function CheckoutPage({
         if (paymentMethod === 'card' && stripeConfigured) {
           setPendingStripeOrder(createdOrder);
         }
+        if (paymentMethod === 'paystack' && paystackConfigured) {
+          setPendingPaystackOrder(createdOrder);
+        }
       }
 
       if (paymentMethod === 'card' && stripeConfigured) {
@@ -201,6 +283,18 @@ export function CheckoutPage({
           return;
         }
         throw new Error('Invalid Stripe checkout redirect URL.');
+      }
+
+      if (paymentMethod === 'paystack' && paystackConfigured) {
+        const init = await api.initializePaystackPayment({
+          orderNumber: createdOrder.orderNumber,
+          email: createdOrder.email,
+        });
+        if (init.authorizationUrl && init.authorizationUrl.startsWith('https://checkout.paystack.com/')) {
+          window.location.assign(init.authorizationUrl);
+          return;
+        }
+        throw new Error('Invalid Paystack checkout redirect URL.');
       }
 
       onPlaceOrder(createdOrder, delivery);
@@ -221,7 +315,7 @@ export function CheckoutPage({
             Verifying Payment
           </p>
           <p className="text-sm text-neutral-700">
-            Confirming your payment directly with Stripe…
+            Confirming your payment directly with {verifyingProvider}…
           </p>
         </div>
       </div>
@@ -428,6 +522,23 @@ export function CheckoutPage({
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    onBlur={() => {
+                      const trimmed = email.trim().toLowerCase();
+                      if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed) && detailedItems.length > 0) {
+                        const summary = detailedItems
+                          .slice(0, 3)
+                          .map((d) => `${d.quantity}× ${d.product.title}`)
+                          .join(', ');
+                        void api
+                          .captureAbandonedCart({
+                            email: trimmed,
+                            customerName: customerName.trim() || undefined,
+                            itemsSummary: summary,
+                            value: total,
+                          })
+                          .catch(() => {});
+                      }
+                    }}
                     placeholder="you@example.com"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
@@ -538,49 +649,94 @@ export function CheckoutPage({
               <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950 mb-2">
                 3. Payment Method
               </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('card')}
-                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
-                    paymentMethod === 'card'
-                      ? 'bg-neutral-950 text-white border-neutral-950'
-                      : 'border-neutral-300 text-neutral-800'
-                  }`}
-                >
-                  Debit / Credit Card
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('paypal')}
-                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
-                    paymentMethod === 'paypal'
-                      ? 'bg-neutral-950 text-white border-neutral-950'
-                      : 'border-neutral-300 text-neutral-800'
-                  }`}
-                >
-                  PayPal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('bank')}
-                  className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
-                    paymentMethod === 'bank'
-                      ? 'bg-neutral-950 text-white border-neutral-950'
-                      : 'border-neutral-300 text-neutral-800'
-                  }`}
-                >
-                  Bank Transfer
-                </button>
+              <div
+                className={`grid grid-cols-1 gap-3 ${
+                  enabledPaymentMethods.length >= 4
+                    ? 'sm:grid-cols-2 lg:grid-cols-4'
+                    : enabledPaymentMethods.length === 3
+                      ? 'sm:grid-cols-3'
+                      : enabledPaymentMethods.length === 2
+                        ? 'sm:grid-cols-2'
+                        : 'sm:grid-cols-1'
+                }`}
+              >
+                {enabledPaymentMethods.includes('card') && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('card')}
+                    className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                      paymentMethod === 'card'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'border-neutral-300 text-neutral-800'
+                    }`}
+                  >
+                    Debit / Credit Card
+                  </button>
+                )}
+                {enabledPaymentMethods.includes('paystack') && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('paystack')}
+                    className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                      paymentMethod === 'paystack'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'border-neutral-300 text-neutral-800'
+                    }`}
+                  >
+                    Paystack
+                  </button>
+                )}
+                {enabledPaymentMethods.includes('paypal') && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('paypal')}
+                    className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                      paymentMethod === 'paypal'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'border-neutral-300 text-neutral-800'
+                    }`}
+                  >
+                    PayPal
+                  </button>
+                )}
+                {enabledPaymentMethods.includes('bank') && (
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('bank')}
+                    className={`h-11 text-xs font-extrabold uppercase tracking-[0.04em] border ${
+                      paymentMethod === 'bank'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'border-neutral-300 text-neutral-800'
+                    }`}
+                  >
+                    Bank Transfer
+                  </button>
+                )}
               </div>
+              {paymentMethod === 'bank' && settings.bankTransferInstructions && (
+                <div className="bg-neutral-50 border border-neutral-200 p-3.5 text-xs text-neutral-700 whitespace-pre-line">
+                  <p className="font-bold text-neutral-950 mb-1">Bank Transfer Instructions</p>
+                  {settings.bankTransferInstructions}
+                </div>
+              )}
               <p className="text-xs text-neutral-500 pt-1">
-                {paymentMethod === 'card' && stripeConfigured
-                  ? stripeMode === 'test'
-                    ? 'Stripe Test Mode active — you will be redirected to Stripe Checkout to pay with a test card.'
-                    : 'Secure card payment powered by Stripe Checkout.'
-                  : paymentMethod === 'card'
-                    ? 'Order will be saved as Pending payment until STRIPE_SECRET_KEY (sk_test_...) is set on the server.'
-                    : 'Orders are validated server-side against live inventory and confirmed via email.'}
+                {enabledPaymentMethods.length === 0
+                  ? 'No payment methods are currently enabled in store settings.'
+                  : paymentMethod === 'paystack' && paystackConfigured
+                    ? paystackMode === 'test'
+                      ? 'Paystack Test Mode active — you will be redirected to Paystack to pay by card, bank, or transfer.'
+                      : 'Secure NGN & international card payment powered by Paystack.'
+                    : paymentMethod === 'paystack'
+                      ? 'Order will be saved as Pending payment until PAYSTACK_SECRET_KEY is configured on the server.'
+                      : paymentMethod === 'card' && stripeConfigured
+                        ? stripeMode === 'test'
+                          ? 'Stripe Test Mode active — you will be redirected to Stripe Checkout to pay with a test card.'
+                          : 'Secure card payment powered by Stripe Checkout.'
+                        : paymentMethod === 'card'
+                          ? 'Order will be saved as Pending payment until STRIPE_SECRET_KEY (sk_test_...) is set on the server.'
+                          : paymentMethod === 'bank'
+                            ? 'Your order will be reserved as Pending payment while we verify your bank transfer.'
+                            : 'Orders are validated server-side against live inventory and confirmed via email.'}
               </p>
             </section>
           </div>
@@ -626,8 +782,22 @@ export function CheckoutPage({
               </div>
               {discount > 0 && (
                 <div className="flex justify-between text-[#018849] font-semibold">
-                  <span>Promo ({resolvedPromoCode})</span>
+                  <span>
+                    {usingBundleDiscount && matchedLookbook
+                      ? `Lookbook bundle (${matchedLookbook.bundleDiscountPercent}% off)`
+                      : `Promo (${resolvedPromoCode})`}
+                  </span>
                   <span>-{formatMoney(discount, settings.currency)}</span>
+                </div>
+              )}
+              {taxRate > 0 && (
+                <div className="flex justify-between text-neutral-500 text-xs">
+                  <span>
+                    {taxIncluded
+                      ? `VAT / Tax included (${taxRate}%)`
+                      : `Estimated VAT / Tax (${taxRate}%)`}
+                  </span>
+                  <span>{formatMoney(taxAmount, settings.currency)}</span>
                 </div>
               )}
               <div className="flex justify-between text-neutral-700">

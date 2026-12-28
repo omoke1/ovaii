@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, Heart, RefreshCw, Star, Trash2 } from 'lucide-react';
+import { ChevronDown, Heart, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import { getComplementaryMatches } from '../utils/pairing';
 import type { Colourway, Product, RoutePath, StoreSettings } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 import { SmartImage } from './SmartImage';
 
 interface SavedPageProps {
@@ -10,52 +11,22 @@ interface SavedPageProps {
   settings: StoreSettings;
   savedIds: string[];
   isSignedIn?: boolean;
+  customerEmail?: string;
   onRemove: (productId: string) => void;
   onMoveToBag: (product: Product, size: string, colour: Colourway) => void;
   onSelectProduct: (product: Product) => void;
-  onNotifyRestock?: (productTitle: string) => void;
+  onNotifyRestock?: (productTitle: string, productId?: string, size?: string, email?: string) => void;
   onNavigate: (route: RoutePath) => void;
 }
 
 type SavedSort = 'recent' | 'price-asc' | 'price-desc';
-
-function AppDownloadQr() {
-  // Clean crisp decorative QR grid matching editorial reference card
-  const cells = [
-    1,1,1,1,1,1,1,0,1,0,1,1,1,1,1,1,1,
-    1,0,0,0,0,0,1,0,0,1,1,0,0,0,0,0,1,
-    1,0,1,1,1,0,1,0,1,0,1,0,1,1,1,0,1,
-    1,0,1,1,1,0,1,0,1,1,1,0,1,1,1,0,1,
-    1,0,1,1,1,0,1,0,0,1,1,0,1,1,1,0,1,
-    1,0,0,0,0,0,1,0,1,0,1,0,0,0,0,0,1,
-    1,1,1,1,1,1,1,0,1,0,1,1,1,1,1,1,1,
-    0,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,0,
-    1,0,1,1,0,1,1,1,0,0,1,0,1,1,0,1,0,
-    0,1,0,0,1,0,0,1,1,0,1,1,0,0,1,0,1,
-    1,1,1,1,1,1,1,0,0,1,0,1,0,1,1,1,0,
-    1,0,0,0,0,0,1,0,1,0,1,0,1,0,0,1,1,
-    1,0,1,1,1,0,1,0,1,1,0,1,1,1,0,0,1,
-    1,0,1,1,1,0,1,0,0,0,1,0,0,1,1,0,1,
-    1,0,1,1,1,0,1,0,1,0,1,1,0,0,1,1,0,
-    1,0,0,0,0,0,1,0,0,1,0,0,1,0,1,0,1,
-    1,1,1,1,1,1,1,0,1,1,1,0,1,1,0,1,1,
-  ];
-  return (
-    <svg viewBox="0 0 17 17" className="w-[116px] h-[116px] mx-auto" aria-hidden="true">
-      {cells.map((v, i) =>
-        v ? (
-          <rect key={i} x={i % 17} y={Math.floor(i / 17)} width={1} height={1} fill="#111111" />
-        ) : null
-      )}
-    </svg>
-  );
-}
 
 export function SavedPage({
   products,
   settings,
   savedIds,
   isSignedIn = false,
+  customerEmail,
   onRemove,
   onMoveToBag,
   onSelectProduct,
@@ -66,6 +37,8 @@ export function SavedPage({
   const [fitSizeSelections, setFitSizeSelections] = useState<Record<string, string>>({});
   const [sortBy, setSortBy] = useState<SavedSort>('recent');
   const [notifiedIds, setNotifiedIds] = useState<string[]>([]);
+  const [alertEmailOpenId, setAlertEmailOpenId] = useState<string | null>(null);
+  const [alertEmailDraft, setAlertEmailDraft] = useState('');
 
   const savedProducts = useMemo(() => {
     const safeProducts = Array.isArray(products) ? products : [];
@@ -272,17 +245,51 @@ export function SavedPage({
                         >
                           See similar
                         </button>
-                        <button
-                          type="button"
-                          disabled={isNotified}
-                          onClick={() => {
-                            setNotifiedIds((prev) => [...prev, product.id]);
-                            onNotifyRestock?.(product.title);
-                          }}
-                          className="w-full h-8 bg-[#eeeeee] hover:bg-[#e2e2e2] disabled:opacity-60 text-neutral-950 text-[10px] font-extrabold uppercase tracking-[0.08em] transition-colors"
-                        >
-                          {isNotified ? 'Alert set' : 'Notify me'}
-                        </button>
+                        {alertEmailOpenId === product.id && !isNotified ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const clean = alertEmailDraft.trim().toLowerCase();
+                              if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return;
+                              setNotifiedIds((prev) => [...prev, product.id]);
+                              setAlertEmailOpenId(null);
+                              setAlertEmailDraft('');
+                              onNotifyRestock?.(product.title, product.id, selectedSize, clean);
+                            }}
+                            className="space-y-1.5"
+                          >
+                            <input
+                              type="email"
+                              required
+                              value={alertEmailDraft}
+                              onChange={(e) => setAlertEmailDraft(e.target.value)}
+                              placeholder="you@example.com"
+                              className="w-full h-8 px-2 border border-neutral-300 text-[11px] bg-white"
+                            />
+                            <button
+                              type="submit"
+                              className="w-full h-8 bg-neutral-950 text-white text-[10px] font-extrabold uppercase tracking-[0.08em]"
+                            >
+                              Set alert
+                            </button>
+                          </form>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isNotified}
+                            onClick={() => {
+                              if (customerEmail) {
+                                setNotifiedIds((prev) => [...prev, product.id]);
+                                onNotifyRestock?.(product.title, product.id, selectedSize, customerEmail);
+                              } else {
+                                setAlertEmailOpenId(product.id);
+                              }
+                            }}
+                            className="w-full h-8 bg-[#eeeeee] hover:bg-[#e2e2e2] disabled:opacity-60 text-neutral-950 text-[10px] font-extrabold uppercase tracking-[0.08em] transition-colors"
+                          >
+                            {isNotified ? 'Alert set' : 'Notify me'}
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <button
@@ -297,24 +304,24 @@ export function SavedPage({
                 );
               })}
 
-              {/* Download the app Promo Tile matching reference */}
-              <div className="border border-neutral-400 bg-white px-5 py-7 text-center flex flex-col items-center justify-between gap-5 min-h-[340px]">
-                <p className="text-[17px] font-extrabold text-neutral-950 tracking-[-0.01em]">
-                  Download the app
-                </p>
-                <AppDownloadQr />
-                <p className="text-[11px] text-neutral-700">
-                  Scroll through your Saved Items – fast
-                </p>
-                <div className="flex items-center justify-center gap-1 text-[10px] text-neutral-600">
-                  <span className="inline-flex items-center gap-0.5 text-neutral-950">
-                    {[1, 2, 3, 4, 5].map((s) => (
-                      <Star key={s} className="w-2.5 h-2.5 fill-neutral-950 text-neutral-950" />
-                    ))}
-                  </span>
-                  <span>1.8m Downloads</span>
+              {/* Real PWA Install App Tile */}
+              {settings.enablePwaBanner !== false && (
+                <div className="border border-neutral-950 bg-neutral-50 px-5 py-7 text-center flex flex-col items-center justify-between gap-5 min-h-[340px]">
+                  <div className="space-y-2">
+                    <div className="w-12 h-12 mx-auto bg-neutral-950 text-white flex items-center justify-center">
+                      <Smartphone className="w-6 h-6" />
+                    </div>
+                    <p className="text-[17px] font-extrabold text-neutral-950 tracking-[-0.01em] pt-1">
+                      {settings.pwaPromptHeadline || 'Install the OVAII App'}
+                    </p>
+                  </div>
+                  <p className="text-xs text-neutral-600 leading-relaxed max-w-[200px]">
+                    {settings.pwaPromptSubtext ||
+                      'Faster checkout, saved edits offline, and instant drop alerts right on your home screen.'}
+                  </p>
+                  <PWAInstallButton label="Install app" className="w-full" />
                 </div>
-              </div>
+              )}
             </div>
 
             {savedFitMatches.length > 0 && (

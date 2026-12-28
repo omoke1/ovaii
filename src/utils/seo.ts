@@ -1,5 +1,6 @@
 import type { BlogPost, Product, RoutePath, StorePageRecord, StoreSettings } from '../types';
 import { getTotalVariantStock } from './inventory';
+import { resolveExchangeRate } from './layout';
 
 const JSON_LD_ID = 'ovaii-dynamic-jsonld';
 
@@ -67,6 +68,11 @@ export function applyRouteSeo({
     const desc = `${product.description} Shop ${product.brand} in ${product.color} at ${storeName}. Free standard delivery on qualifying orders.`.slice(0, 160);
     const image = toAbsoluteUrl(product.image.src);
     const totalStock = getTotalVariantStock(product);
+    const fxRate = resolveExchangeRate(settings.currency, settings.exchangeRates);
+    const displayPrice =
+      settings.currency === 'NGN'
+        ? Math.round(product.price * fxRate).toFixed(0)
+        : (product.price * fxRate).toFixed(2);
 
     document.title = title;
     upsertMeta('name', 'description', desc);
@@ -76,7 +82,7 @@ export function applyRouteSeo({
     upsertMeta('property', 'og:image', image);
     upsertMeta('property', 'og:url', canonicalUrl);
     upsertMeta('property', 'og:site_name', storeName);
-    upsertMeta('property', 'product:price:amount', product.price.toFixed(2));
+    upsertMeta('property', 'product:price:amount', displayPrice);
     upsertMeta('property', 'product:price:currency', settings.currency);
     upsertMeta('name', 'twitter:card', 'summary_large_image');
     upsertMeta('name', 'twitter:title', title);
@@ -99,7 +105,7 @@ export function applyRouteSeo({
         '@type': 'Offer',
         url: canonicalUrl,
         priceCurrency: settings.currency,
-        price: product.price.toFixed(2),
+        price: displayPrice,
         availability:
           totalStock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
         itemCondition: 'https://schema.org/NewCondition',

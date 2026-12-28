@@ -4,8 +4,11 @@ import {
   Archive,
   Award,
   BarChart3,
+  Bell,
   BookOpen,
+  Camera,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -74,12 +77,14 @@ import type {
   Department,
   DepartmentScope,
   DiscountCode,
+  DropWaitlistRecord,
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
   ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
+  LookbookItem,
   MarketingCampaign,
   NewsletterSubscriber,
   NotificationDispatch,
@@ -90,6 +95,7 @@ import type {
   RoutePath,
   StorePageRecord,
   StoreSettings,
+  SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
 } from '../types';
@@ -110,11 +116,14 @@ import { SmartImage } from './SmartImage';
 import { AdminBlogCms } from './admin/AdminBlogCms';
 import { AdminBrandsCms } from './admin/AdminBrandsCms';
 import { AdminCouriersPanel } from './admin/AdminCouriersPanel';
+import { AdminCsvImportModal } from './admin/AdminCsvImportModal';
 import { AdminEmailTemplatesEditor } from './admin/AdminEmailTemplatesEditor';
 import { AdminExitPopupNewsletter } from './admin/AdminExitPopupNewsletter';
+import { AdminLookbooksPanel } from './admin/AdminLookbooksPanel';
 import { AdminPagesFooterCms } from './admin/AdminPagesFooterCms';
 import { AdminSettingsPage, AdminTeamPage } from './admin/AdminSettingsAndTeam';
 import { ConfirmDialog, IMAGE_PRESETS, PaginationBar } from './admin/AdminShared';
+import { AdminSupportPanel } from './admin/AdminSupportPanel';
 import { ProductImageUploader } from './admin/ProductImageUploader';
 import { ProductVideoUploader } from './admin/ProductVideoUploader';
 
@@ -207,6 +216,14 @@ interface AdminDashboardProps {
   newsletterSubscribers?: NewsletterSubscriber[];
   onSaveExitPopupConfig?: (next: ExitPopupConfig) => Promise<void>;
   onDeleteNewsletterSubscriber?: (id: string) => Promise<void>;
+  lookbooks?: LookbookItem[];
+  onLookbooksChange?: (next: LookbookItem[]) => void;
+  supportInquiries?: SupportInquiry[];
+  onSupportInquiriesChange?: (next: SupportInquiry[]) => void;
+  dropWaitlist?: DropWaitlistRecord[];
+  onDropWaitlistChange?: (next: DropWaitlistRecord[]) => void;
+  onProductsReplaced?: (next: Product[]) => void;
+  geminiConfigured?: boolean;
 }
 
 const SIDEBAR_GROUPS: Array<{
@@ -220,8 +237,10 @@ const SIDEBAR_GROUPS: Array<{
       { id: 'orders', label: 'Orders', icon: ShoppingBag },
       { id: 'products', label: 'Products', icon: Package },
       { id: 'collections', label: 'Collections', icon: Layers },
+      { id: 'lookbooks', label: 'Lookbooks', icon: Layers },
       { id: 'brands', label: 'Featured Brands', icon: Award },
       { id: 'customers', label: 'Customers', icon: Users },
+      { id: 'support', label: 'Support Inbox', icon: MessageCircle },
     ],
   },
   {
@@ -328,6 +347,14 @@ export function AdminDashboard({
   newsletterSubscribers = [],
   onSaveExitPopupConfig = async () => {},
   onDeleteNewsletterSubscriber = async () => {},
+  lookbooks = [],
+  onLookbooksChange = () => {},
+  supportInquiries = [],
+  onSupportInquiriesChange = () => {},
+  dropWaitlist = [],
+  onDropWaitlistChange = () => {},
+  onProductsReplaced,
+  geminiConfigured = false,
 }: AdminDashboardProps) {
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -369,7 +396,10 @@ export function AdminDashboard({
   const [orderFilter, setOrderFilter] = useState<'All' | OrderStatus>('All');
   const [orderPage, setOrderPage] = useState(1);
   const [selectedOrderNum, setSelectedOrderNum] = useState<string | null>(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [bulkOrderStatus, setBulkOrderStatus] = useState<OrderStatus>('Processing');
   const [invoiceOrder, setInvoiceOrder] = useState<OrderRecord | null>(null);
+  const [docMode, setDocMode] = useState<'invoice' | 'packing_slip'>('invoice');
   const [scanLabel, setScanLabel] = useState('Departed regional sorting facility');
   const [scanLocation, setScanLocation] = useState('London Dispatch Hub');
 
@@ -408,6 +438,12 @@ export function AdminDashboard({
   const [pPairProductIds, setPPairProductIds] = useState<string[]>([]);
   const [pFeatured, setPFeatured] = useState(true);
   const [pNew, setPNew] = useState(true);
+  const [pIsPreOrder, setPIsPreOrder] = useState(false);
+  const [pDropDateIso, setPDropDateIso] = useState('');
+  const [pDropLabel, setPDropLabel] = useState('');
+  const [pEarlyAccessOnly, setPEarlyAccessOnly] = useState(false);
+  const [csvImportOpen, setCsvImportOpen] = useState(false);
+  const [notifyingDropId, setNotifyingDropId] = useState<string | null>(null);
 
   // Collections & Categories state
   const [catalogTab, setCatalogTab] = useState<'collections' | 'categories'>('collections');
@@ -463,6 +499,7 @@ export function AdminDashboard({
   const [cmpUtmSource, setCmpUtmSource] = useState('instagram');
   const [cmpUtmCampaign, setCmpUtmCampaign] = useState('');
   const [emSubject, setEmSubject] = useState('');
+  const [emBody, setEmBody] = useState('');
   const [emAudience, setEmAudience] = useState<EmailBroadcast['audience']>('All Subscribers');
   const [utmBase, setUtmBase] = useState('https://ovaii.com/women');
   const [utmSource, setUtmSource] = useState('instagram');
@@ -620,6 +657,10 @@ export function AdminDashboard({
     setPPairProductIds([]);
     setPFeatured(true);
     setPNew(true);
+    setPIsPreOrder(false);
+    setPDropDateIso('');
+    setPDropLabel('');
+    setPEarlyAccessOnly(false);
     setProductModalOpen(true);
   };
 
@@ -653,6 +694,10 @@ export function AdminDashboard({
     setPPairProductIds(p.pairProductIds ?? []);
     setPFeatured(p.featured);
     setPNew(p.isNew);
+    setPIsPreOrder(Boolean(p.isPreOrder));
+    setPDropDateIso(p.dropDateIso ? p.dropDateIso.slice(0, 16) : '');
+    setPDropLabel(p.dropLabel ?? '');
+    setPEarlyAccessOnly(Boolean(p.earlyAccessOnly));
     setProductModalOpen(true);
   };
 
@@ -746,6 +791,10 @@ export function AdminDashboard({
       pairProductIds: pPairProductIds,
       featured: pFeatured,
       isNew: pNew,
+      isPreOrder: pIsPreOrder,
+      dropDateIso: pDropDateIso ? new Date(pDropDateIso).toISOString() : undefined,
+      dropLabel: pDropLabel.trim() || undefined,
+      earlyAccessOnly: pEarlyAccessOnly,
     };
 
     if (editingProductId) {
@@ -827,6 +876,76 @@ export function AdminDashboard({
     a.click();
     URL.revokeObjectURL(url);
     flashSaved('Exported customer list CSV');
+  };
+
+  const downloadCsvRows = (filename: string, rows: string[][], toastMsg: string) => {
+    const safeCsvCell = (val: string) => {
+      const s = String(val ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+    const csv = rows.map((r) => r.map(safeCsvCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    flashSaved(toastMsg);
+  };
+
+  const handleExportOrdersCsv = () => {
+    const rows: string[][] = [
+      ['Order #', 'Placed At', 'Customer', 'Email', 'City', 'Items', 'Subtotal', 'Discount', 'Shipping', 'Total', 'Payment Method', 'Payment Status', 'Order Status', 'Courier', 'Tracking #'],
+      ...filteredOrders.map((o) => [
+        o.orderNumber,
+        o.placedAt,
+        o.customerName,
+        o.email,
+        o.city,
+        String(o.items.reduce((sum, i) => sum + i.quantity, 0)),
+        o.subtotal.toFixed(2),
+        o.discount.toFixed(2),
+        o.shipping.toFixed(2),
+        o.total.toFixed(2),
+        o.paymentMethod ?? 'card',
+        o.paymentStatus ?? 'Paid',
+        normalizeOrderStatus(o.status),
+        o.courier ?? '',
+        o.trackingNumber ?? '',
+      ]),
+    ];
+    downloadCsvRows('ovaii-orders.csv', rows, `Exported ${filteredOrders.length} orders CSV`);
+  };
+
+  const handleExportInventoryCsv = () => {
+    const rows: string[][] = [
+      ['ID', 'SKU', 'Title', 'Brand', 'Department', 'Category', 'Status', 'Price (USD)', 'Original Price', 'Total Stock', 'Color', 'Sizes'],
+      ...filteredProducts.map((p) => [
+        p.id,
+        p.sku ?? '',
+        p.title,
+        p.brand,
+        p.department,
+        p.category,
+        p.status ?? 'Published',
+        p.price.toFixed(2),
+        typeof p.originalPrice === 'number' ? p.originalPrice.toFixed(2) : '',
+        String(p.stock),
+        p.color,
+        p.sizes.join(' | '),
+      ]),
+    ];
+    downloadCsvRows('ovaii-inventory.csv', rows, `Exported ${filteredProducts.length} products CSV`);
+  };
+
+  const handleBulkApplyOrderStatus = () => {
+    if (selectedOrderIds.length === 0) return;
+    const targets = orders.filter((o) => selectedOrderIds.includes(o.orderNumber));
+    targets.forEach((order) => handleUpdateOrderStatus(order, bulkOrderStatus));
+    setSelectedOrderIds([]);
+    flashSaved(`Updated ${targets.length} order${targets.length === 1 ? '' : 's'} to ${bulkOrderStatus}`);
   };
 
   const generatedUtmUrl = `${utmBase}?utm_source=${encodeURIComponent(utmSource)}&utm_medium=${encodeURIComponent(utmMedium)}&utm_campaign=${encodeURIComponent(utmCampaign)}`;
@@ -1368,6 +1487,16 @@ export function AdminDashboard({
                       Courier Partners ({couriers.filter((c) => c.active).length}/{couriers.length})
                     </button>
                   </div>
+                  {ordersTab === 'orders' && (
+                    <button
+                      type="button"
+                      onClick={handleExportOrdersCsv}
+                      className="h-9 px-3.5 border border-neutral-300 hover:border-neutral-950 bg-white text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export Orders CSV
+                    </button>
+                  )}
                 </div>
 
                 {ordersTab === 'couriers' ? (
@@ -1416,10 +1545,66 @@ export function AdminDashboard({
                   </div>
                 </div>
 
+                {selectedOrderIds.length > 0 && (
+                  <div className="bg-neutral-950 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span className="font-bold">
+                      {selectedOrderIds.length} order{selectedOrderIds.length === 1 ? '' : 's'} selected
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={bulkOrderStatus}
+                        onChange={(e) => setBulkOrderStatus(e.target.value as OrderStatus)}
+                        className="h-8 px-2.5 bg-white text-neutral-950 text-xs font-bold"
+                      >
+                        {ORDER_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleBulkApplyOrderStatus}
+                        className="h-8 px-3.5 bg-[#018849] hover:bg-[#006d3a] text-white font-extrabold uppercase tracking-[0.04em]"
+                      >
+                        Apply status
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderIds([])}
+                        className="h-8 px-2.5 text-neutral-300 hover:text-white font-semibold"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="bg-white border border-neutral-200 overflow-x-auto">
                   <table className="w-full text-sm text-left">
                     <thead className="bg-neutral-50 text-[11px] uppercase tracking-[0.05em] text-neutral-500 border-b border-neutral-200">
                       <tr>
+                        <th className="px-3 py-3 w-8">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible orders"
+                            checked={
+                              pagedOrders.length > 0 &&
+                              pagedOrders.every((o) => selectedOrderIds.includes(o.orderNumber))
+                            }
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedOrderIds((prev) =>
+                                  Array.from(new Set([...prev, ...pagedOrders.map((o) => o.orderNumber)]))
+                                );
+                              } else {
+                                const pageSet = new Set(pagedOrders.map((o) => o.orderNumber));
+                                setSelectedOrderIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                              }
+                            }}
+                            className="w-3.5 h-3.5 accent-neutral-950"
+                          />
+                        </th>
                         <th className="px-4 py-3">Order</th>
                         <th className="px-4 py-3">Customer</th>
                         <th className="px-4 py-3">Payment</th>
@@ -1432,8 +1617,26 @@ export function AdminDashboard({
                     <tbody className="divide-y divide-neutral-200">
                       {pagedOrders.map((order) => {
                         const norm = normalizeOrderStatus(order.status);
+                        const checked = selectedOrderIds.includes(order.orderNumber);
                         return (
-                          <tr key={order.orderNumber} className="hover:bg-neutral-50">
+                          <tr key={order.orderNumber} className={`hover:bg-neutral-50 ${checked ? 'bg-neutral-50' : ''}`}>
+                            <td className="px-3 py-3.5">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select order ${order.orderNumber}`}
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedOrderIds((prev) =>
+                                      prev.includes(order.orderNumber) ? prev : [...prev, order.orderNumber]
+                                    );
+                                  } else {
+                                    setSelectedOrderIds((prev) => prev.filter((id) => id !== order.orderNumber));
+                                  }
+                                }}
+                                className="w-3.5 h-3.5 accent-neutral-950"
+                              />
+                            </td>
                             <td className="px-4 py-3.5 whitespace-nowrap">
                               <p className="font-bold text-neutral-950">#{order.orderNumber}</p>
                               <p className="text-[11px] text-neutral-500">{order.placedAt}</p>
@@ -1752,14 +1955,32 @@ export function AdminDashboard({
                       <option value="Archived">Archived</option>
                     </select>
                   </div>
-                  <button
-                    type="button"
-                    onClick={openNewProductModal}
-                    className="h-10 px-5 bg-[#018849] hover:bg-[#006d3a] text-white text-xs font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Add Product
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCsvImportOpen(true)}
+                      className="h-10 px-4 border border-neutral-300 hover:border-neutral-950 bg-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Import CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportInventoryCsv}
+                      className="h-10 px-4 border border-neutral-300 hover:border-neutral-950 bg-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openNewProductModal}
+                      className="h-10 px-5 bg-[#018849] hover:bg-[#006d3a] text-white text-xs font-extrabold uppercase tracking-[0.06em] inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add Product
+                    </button>
+                  </div>
                 </div>
 
                 <div className="bg-white border border-neutral-200 overflow-x-auto">
@@ -1805,20 +2026,46 @@ export function AdminDashboard({
                             {p.collectionName ?? p.category}
                           </td>
                           <td className="px-4 py-3 font-bold tabular-nums whitespace-nowrap">
-                            {formatMoney(p.price, settings.currency)}
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              defaultValue={p.price}
+                              key={`price-${p.id}-${p.price}`}
+                              aria-label={`Price for ${p.title}`}
+                              onBlur={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val) && val >= 0 && val !== p.price) {
+                                  onUpdateProduct(p.id, { price: val });
+                                  flashSaved(`Updated price for ${p.title}`);
+                                }
+                              }}
+                              className="w-20 h-8 px-2 border border-transparent hover:border-neutral-300 focus:border-neutral-950 bg-transparent focus:bg-white text-xs font-bold tabular-nums"
+                            />
                           </td>
                           <td className="px-4 py-3 tabular-nums whitespace-nowrap">
                             {(() => {
                               const vs = getVariantSummary(p);
                               return (
                                 <div className="space-y-0.5">
-                                  <span
-                                    className={`text-xs font-bold ${
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    defaultValue={p.stock}
+                                    key={`stock-${p.id}-${p.stock}`}
+                                    aria-label={`Stock for ${p.title}`}
+                                    onBlur={(e) => {
+                                      const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                                      if (val !== p.stock) {
+                                        onUpdateProduct(p.id, { stock: val });
+                                        flashSaved(`Updated stock for ${p.title}`);
+                                      }
+                                    }}
+                                    className={`w-16 h-8 px-2 border border-transparent hover:border-neutral-300 focus:border-neutral-950 bg-transparent focus:bg-white text-xs font-bold tabular-nums ${
                                       p.stock <= 10 ? 'text-amber-700' : 'text-neutral-900'
                                     }`}
-                                  >
-                                    {p.stock}
-                                  </span>
+                                  />
                                   {(vs.outOfStockCount > 0 || vs.lowStockCount > 0) && (
                                     <p className="text-[10px] font-semibold leading-tight">
                                       {vs.outOfStockCount > 0 && (
@@ -1832,6 +2079,9 @@ export function AdminDashboard({
                                         </span>
                                       )}
                                     </p>
+                                  )}
+                                  {p.isPreOrder && (
+                                    <p className="text-[9px] font-extrabold uppercase text-neutral-600">Pre-Order</p>
                                   )}
                                 </div>
                               );
@@ -1904,6 +2154,26 @@ export function AdminDashboard({
             )}
 
             {/* ================= 4. COLLECTIONS & CATEGORIES ================= */}
+            {section === 'lookbooks' && (
+              <AdminLookbooksPanel
+                lookbooks={lookbooks}
+                products={products}
+                currency={settings.currency}
+                defaultDiscountPercent={settings.lookbookDefaultDiscountPercent ?? 10}
+                onLookbooksChange={onLookbooksChange}
+                onToast={flashSaved}
+              />
+            )}
+
+            {section === 'support' && (
+              <AdminSupportPanel
+                inquiries={supportInquiries}
+                resendConfigured={resendConfigured}
+                onInquiriesChange={onSupportInquiriesChange}
+                onToast={flashSaved}
+              />
+            )}
+
             {section === 'collections' && (
               <div className="space-y-5">
                 {/* Tab switcher */}
@@ -2932,6 +3202,7 @@ export function AdminDashboard({
                         onSendBroadcast({
                           id: `em-${Date.now()}`,
                           subject: emSubject.trim(),
+                          body: emBody.trim() || undefined,
                           audience: emAudience,
                           sentAt: 'Just now',
                           recipients:
@@ -2939,11 +3210,12 @@ export function AdminDashboard({
                               ? users.filter((u) => u.tier === 'VIP').length
                               : emAudience === 'Abandoned Carts'
                                 ? abandonedCarts.length
-                                : users.length,
-                          openRate: '—',
+                                : users.length + newsletterSubscribers.filter((s) => s.status === 'Active').length,
+                          openRate: 'Sending…',
                         });
                         setEmSubject('');
-                        flashSaved('Email campaign queued');
+                        setEmBody('');
+                        flashSaved('Email broadcast submitted');
                       }}
                       className="lg:col-span-5 bg-white border border-neutral-200 p-5 space-y-3"
                     >
@@ -2967,6 +3239,13 @@ export function AdminDashboard({
                         onChange={(e) => setEmSubject(e.target.value)}
                         placeholder="Subject line"
                         className="w-full h-10 px-3 border border-neutral-300 text-sm"
+                      />
+                      <textarea
+                        rows={4}
+                        value={emBody}
+                        onChange={(e) => setEmBody(e.target.value)}
+                        placeholder="Write your message to subscribers (plain text, line breaks preserved)..."
+                        className="w-full p-3 border border-neutral-300 text-sm resize-y"
                       />
                       <select
                         value={emAudience}
@@ -2992,10 +3271,13 @@ export function AdminDashboard({
                             <p className="font-bold text-sm text-neutral-950">{b.subject}</p>
                             <p className="text-[11px] text-neutral-500 mt-0.5">
                               {b.audience} · {b.recipients.toLocaleString()} recipients · {b.sentAt}
+                              {b.deliveryProvider === 'unconfigured' ? ' · Email key needed' : ''}
                             </p>
                           </div>
-                          <span className="text-xs font-extrabold text-[#018849] tabular-nums">
-                            {b.openRate} open
+                          <span className="text-xs font-extrabold text-[#018849] tabular-nums whitespace-nowrap">
+                            {typeof b.sentCount === 'number' && b.deliveryProvider === 'resend'
+                              ? `${b.sentCount}/${b.recipients} sent${b.failedCount ? ` (${b.failedCount} failed)` : ''}`
+                              : b.openRate}
                           </span>
                         </div>
                       ))}
@@ -3316,7 +3598,13 @@ export function AdminDashboard({
                       <p className="mt-1.5 text-2xl font-extrabold tabular-nums">
                         {searchCount.toLocaleString()}
                       </p>
-                      <p className="text-[10px] text-neutral-500 mt-0.5">Storefront queries</p>
+                      <p className="text-[10px] text-neutral-500 mt-0.5">
+                        <span className="inline-flex items-center gap-1">
+                          <Camera className="w-3 h-3" />
+                          {(safeAnalytics.imageSearchCount ?? 0).toLocaleString()} image searches
+                          {!geminiConfigured && ' (key needed)'}
+                        </span>
+                      </p>
                     </div>
                   </div>
 
@@ -3347,6 +3635,61 @@ export function AdminDashboard({
                       </p>
                     </div>
                   </div>
+
+                  {/* Revenue & Orders Trend Chart */}
+                  {(() => {
+                    const trendMap = new Map<string, { label: string; revenue: number; orders: number }>();
+                    liveOrders.forEach((o) => {
+                      const key = o.placedAt || 'Recent';
+                      const curr = trendMap.get(key) ?? { label: key, revenue: 0, orders: 0 };
+                      curr.revenue += o.total;
+                      curr.orders += 1;
+                      trendMap.set(key, curr);
+                    });
+                    const points = Array.from(trendMap.values()).slice(-10);
+                    const maxRev = Math.max(1, ...points.map((p) => p.revenue));
+                    return (
+                      <div className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">
+                            Revenue &amp; orders trend
+                          </h2>
+                          <span className="text-xs font-semibold text-neutral-500 tabular-nums">
+                            {liveOrders.length} active {liveOrders.length === 1 ? 'order' : 'orders'}
+                          </span>
+                        </div>
+                        {points.length === 0 ? (
+                          <p className="text-xs text-neutral-500 py-8 text-center">
+                            Order revenue trends will appear here as orders are placed.
+                          </p>
+                        ) : (
+                          <div className="flex items-end gap-2 sm:gap-3 h-40 pt-4">
+                            {points.map((pt) => {
+                              const heightPct = Math.max(6, Math.round((pt.revenue / maxRev) * 100));
+                              return (
+                                <div key={pt.label} className="flex-1 min-w-0 flex flex-col items-center gap-1.5 h-full justify-end">
+                                  <span className="text-[10px] font-bold text-neutral-700 tabular-nums truncate max-w-full">
+                                    {formatCompactMoney(pt.revenue, settings.currency)}
+                                  </span>
+                                  <div
+                                    className="w-full bg-neutral-950 hover:bg-[#018849] transition-colors"
+                                    style={{ height: `${heightPct}%` }}
+                                    title={`${pt.label}: ${formatMoney(pt.revenue, settings.currency)} (${pt.orders} order${pt.orders === 1 ? '' : 's'})`}
+                                  />
+                                  <span className="text-[10px] text-neutral-500 truncate max-w-full">
+                                    {pt.label}
+                                  </span>
+                                  <span className="text-[9px] text-neutral-400 tabular-nums -mt-1">
+                                    {pt.orders} ord
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Conversion Funnel & Traffic Sources */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -3918,6 +4261,74 @@ export function AdminDashboard({
                   setPVideoEnd(endSec);
                 }}
               />
+              <div className="sm:col-span-2 border border-neutral-200 p-3.5 bg-neutral-50/50 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-neutral-900" />
+                    <p className="text-xs font-extrabold text-neutral-900">
+                      Pre-Order &amp; Drop Countdown
+                    </p>
+                  </div>
+                  {editingProductId && (() => {
+                    const waiting = dropWaitlist.filter((w) => w.productId === editingProductId && !w.notified);
+                    if (waiting.length === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        disabled={notifyingDropId === editingProductId}
+                        onClick={async () => {
+                          setNotifyingDropId(editingProductId);
+                          try {
+                            const res = await api.notifyDropWaitlist(editingProductId);
+                            onDropWaitlistChange(res.dropWaitlist);
+                            flashSaved(`Sent drop alerts to ${res.sentCount} subscribers`);
+                          } catch (err) {
+                            flashSaved(err instanceof Error ? err.message : 'Unable to send drop alerts');
+                          } finally {
+                            setNotifyingDropId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 bg-neutral-950 text-white px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider cursor-pointer disabled:opacity-50"
+                      >
+                        <Bell className="w-3 h-3" />
+                        {notifyingDropId === editingProductId
+                          ? 'Sending...'
+                          : `Notify ${waiting.length} waitlist`}
+                      </button>
+                    );
+                  })()}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <label className="flex items-center gap-2 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={pIsPreOrder}
+                      onChange={(e) => setPIsPreOrder(e.target.checked)}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Mark as Pre-Order
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold uppercase text-neutral-600">Drop Date &amp; Time</span>
+                    <input
+                      type="datetime-local"
+                      value={pDropDateIso}
+                      onChange={(e) => setPDropDateIso(e.target.value)}
+                      className="mt-1 w-full h-9 px-2 border border-neutral-300 bg-white text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[10px] font-bold uppercase text-neutral-600">Countdown Label</span>
+                    <input
+                      type="text"
+                      value={pDropLabel}
+                      onChange={(e) => setPDropLabel(e.target.value)}
+                      placeholder="Drops in / Closes in"
+                      className="mt-1 w-full h-9 px-2.5 border border-neutral-300 bg-white text-xs"
+                    />
+                  </label>
+                </div>
+              </div>
               <div className="sm:col-span-2 border border-neutral-200 p-3.5 bg-neutral-50/50 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -4615,6 +5026,19 @@ export function AdminDashboard({
                 <button
                   type="button"
                   onClick={() => {
+                    setDocMode('packing_slip');
+                    setInvoiceOrder(selectedOrder);
+                    setSelectedOrderNum(null);
+                  }}
+                  className="h-9 px-3.5 border border-neutral-300 hover:border-neutral-950 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Packing Slip
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocMode('invoice');
                     setInvoiceOrder(selectedOrder);
                     setSelectedOrderNum(null);
                   }}
@@ -4636,7 +5060,7 @@ export function AdminDashboard({
         </div>
       )}
 
-      {/* ================= PRINTABLE INVOICE MODAL ================= */}
+      {/* ================= PRINTABLE INVOICE / PACKING SLIP MODAL ================= */}
       {invoiceOrder && (
         <div
           className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
@@ -4649,68 +5073,121 @@ export function AdminDashboard({
             <div className="flex items-start justify-between border-b border-neutral-200 pb-4">
               <div>
                 <p className="text-2xl font-extrabold tracking-[-0.06em]">{settings.storeName}</p>
-                <p className="text-xs text-neutral-500 mt-1">Invoice #{invoiceOrder.orderNumber}</p>
+                <p className="text-xs text-neutral-500 mt-1">
+                  {docMode === 'packing_slip' ? 'Packing Slip' : 'Invoice'} #{invoiceOrder.orderNumber}
+                </p>
               </div>
               <div className="text-right text-xs text-neutral-600">
                 <p>{invoiceOrder.placedAt}</p>
                 <p>{normalizeOrderStatus(invoiceOrder.status)}</p>
+                {invoiceOrder.courier && <p className="font-semibold text-neutral-900">{invoiceOrder.courier}</p>}
+                {invoiceOrder.trackingNumber && (
+                  <p className="font-mono text-[11px]">{invoiceOrder.trackingNumber}</p>
+                )}
               </div>
             </div>
             <div className="text-xs text-neutral-700 space-y-1">
               <p className="font-bold text-neutral-950">{invoiceOrder.customerName}</p>
-              <p>{invoiceOrder.email}</p>
+              {docMode === 'invoice' && <p>{invoiceOrder.email}</p>}
+              {invoiceOrder.phone && <p>{invoiceOrder.phone}</p>}
               <p>
                 {invoiceOrder.address}, {invoiceOrder.city} {invoiceOrder.postalCode}
               </p>
+              <p className="text-neutral-500">{invoiceOrder.deliveryMethod}</p>
             </div>
             <table className="w-full text-xs text-left border-t border-b border-neutral-200">
               <thead className="text-neutral-500">
                 <tr>
+                  {docMode === 'packing_slip' && <th className="py-2 w-8">Pick</th>}
                   <th className="py-2">Item</th>
-                  <th className="py-2">Qty</th>
-                  <th className="py-2 text-right">Amount</th>
+                  <th className="py-2">Size / Colour</th>
+                  <th className="py-2 text-center">Qty</th>
+                  {docMode === 'invoice' && <th className="py-2 text-right">Amount</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100">
                 {invoiceOrder.items.map((it) => (
-                  <tr key={`${it.productId}-${it.size}`}>
-                    <td className="py-2">{it.title}</td>
-                    <td className="py-2 tabular-nums">{it.quantity}</td>
-                    <td className="py-2 text-right font-bold tabular-nums">
-                      {formatMoney(it.unitPrice * it.quantity, settings.currency)}
+                  <tr key={`${it.productId}-${it.size}-${it.colourName}`}>
+                    {docMode === 'packing_slip' && (
+                      <td className="py-2">
+                        <span className="inline-block w-3.5 h-3.5 border border-neutral-400" />
+                      </td>
+                    )}
+                    <td className="py-2 font-medium">{it.title}</td>
+                    <td className="py-2 text-neutral-600">
+                      {it.size} · {it.colourName}
                     </td>
+                    <td className="py-2 text-center tabular-nums font-bold">{it.quantity}</td>
+                    {docMode === 'invoice' && (
+                      <td className="py-2 text-right font-bold tabular-nums">
+                        {formatMoney(it.unitPrice * it.quantity, settings.currency)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
-            <div className="flex justify-between text-sm font-extrabold">
-              <span>Total</span>
-              <span className="tabular-nums">{formatMoney(invoiceOrder.total, settings.currency)}</span>
-            </div>
-            <div className="flex flex-wrap justify-end gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => downloadOrderInvoiceFile(invoiceOrder, settings)}
-                className="h-9 px-4 border border-neutral-950 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-neutral-50"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download Invoice
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="h-9 px-4 bg-neutral-950 text-white text-xs font-bold inline-flex items-center gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Print
-              </button>
-              <button
-                type="button"
-                onClick={() => setInvoiceOrder(null)}
-                className="h-9 px-4 border border-neutral-300 text-xs font-bold"
-              >
-                Close
-              </button>
+            {docMode === 'invoice' ? (
+              <div className="flex justify-between text-sm font-extrabold">
+                <span>Total</span>
+                <span className="tabular-nums">{formatMoney(invoiceOrder.total, settings.currency)}</span>
+              </div>
+            ) : (
+              <div className="flex justify-between text-xs text-neutral-600 border-t border-neutral-200 pt-3">
+                <span>Total units to pack</span>
+                <span className="font-extrabold text-neutral-950 tabular-nums">
+                  {invoiceOrder.items.reduce((sum, i) => sum + i.quantity, 0)}
+                </span>
+              </div>
+            )}
+            <div className="flex flex-wrap justify-between gap-2 print:hidden">
+              <div className="inline-flex border border-neutral-300">
+                <button
+                  type="button"
+                  onClick={() => setDocMode('invoice')}
+                  className={`h-9 px-3 text-xs font-bold ${
+                    docMode === 'invoice' ? 'bg-neutral-950 text-white' : 'bg-white text-neutral-700'
+                  }`}
+                >
+                  Invoice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocMode('packing_slip')}
+                  className={`h-9 px-3 text-xs font-bold border-l border-neutral-300 ${
+                    docMode === 'packing_slip' ? 'bg-neutral-950 text-white' : 'bg-white text-neutral-700'
+                  }`}
+                >
+                  Packing Slip
+                </button>
+              </div>
+              <div className="flex flex-wrap justify-end gap-2">
+                {docMode === 'invoice' && (
+                  <button
+                    type="button"
+                    onClick={() => downloadOrderInvoiceFile(invoiceOrder, settings)}
+                    className="h-9 px-4 border border-neutral-950 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-neutral-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Download Invoice
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="h-9 px-4 bg-neutral-950 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceOrder(null)}
+                  className="h-9 px-4 border border-neutral-300 text-xs font-bold"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -4727,6 +5204,15 @@ export function AdminDashboard({
           onCancel={() => setConfirmState(null)}
         />
       )}
+
+      <AdminCsvImportModal
+        open={csvImportOpen}
+        onClose={() => setCsvImportOpen(false)}
+        onImported={(nextProducts, summary) => {
+          onProductsReplaced?.(nextProducts);
+          flashSaved(summary);
+        }}
+      />
     </div>
   );
 }

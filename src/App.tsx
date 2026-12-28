@@ -1,27 +1,44 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AccountPage } from './components/AccountPage';
-import { AdminDashboard } from './components/AdminDashboard';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminAuthGate, CustomerAuthGate } from './components/AuthGates';
 import { BagPage } from './components/BagPage';
-import { BlogPage } from './components/BlogPage';
-import { CheckoutPage } from './components/CheckoutPage';
 import { DepartmentView } from './components/DepartmentView';
 import { ExitIntentPopup } from './components/ExitIntentPopup';
+import { FlyToIconLayer } from './components/FlyToIconLayer';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
+import { ImageSearchModal } from './components/ImageSearchModal';
 import { BrandsPage, CollectionsPage, InfoPolicyPage } from './components/InfoAndLandingPages';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OvaiiSpinner } from './components/OvaiiSpinner';
 import { ProductCard } from './components/ProductCard';
-import { ProductDetailPage } from './components/ProductDetailPage';
+import { QuickViewModal } from './components/QuickViewModal';
 import { SavedPage } from './components/SavedPage';
+import { SupportWidget } from './components/SupportWidget';
 import { TrackOrderPage } from './components/TrackOrderPage';
+
+const AccountPage = lazy(() =>
+  import('./components/AccountPage').then((m) => ({ default: m.AccountPage }))
+);
+const AdminDashboard = lazy(() =>
+  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const BlogPage = lazy(() =>
+  import('./components/BlogPage').then((m) => ({ default: m.BlogPage }))
+);
+const CheckoutPage = lazy(() =>
+  import('./components/CheckoutPage').then((m) => ({ default: m.CheckoutPage }))
+);
+const ProductDetailPage = lazy(() =>
+  import('./components/ProductDetailPage').then((m) => ({ default: m.ProductDetailPage }))
+);
 import {
   DEFAULT_ANALYTICS_DATA,
   DEFAULT_CUSTOMER_PROFILE,
   DEFAULT_STORE_SETTINGS,
   INITIAL_CATEGORIES,
   INITIAL_COLLECTIONS,
+  INITIAL_LOOKBOOKS,
 } from './data/adminSeeds';
 import {
   buildCarrierTrackingUrl,
@@ -44,8 +61,9 @@ import {
   type EmailDeliveryResult,
   type ExtendedAnalyticsData,
 } from './utils/api';
+import { FLY_DURATION_MS, prefersReducedMotion, triggerFlyToIcon } from './utils/flyToIcon';
 import { getVariantStock, makeVariantKey } from './utils/inventory';
-import { normalizeOrderStatus } from './utils/layout';
+import { normalizeOrderStatus, setActiveExchangeRates } from './utils/layout';
 import { applyRouteSeo } from './utils/seo';
 import type {
   AbandonedCartRecord,
@@ -65,6 +83,7 @@ import type {
   CustomerUser,
   Department,
   DiscountCode,
+  DropWaitlistRecord,
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
@@ -72,6 +91,7 @@ import type {
   FeaturedBrandItem,
   FitRange,
   FooterConfig,
+  LookbookItem,
   MarketingCampaign,
   NewsletterSubscriber,
   NotificationDispatch,
@@ -81,8 +101,10 @@ import type {
   ReturnStatus,
   ReviewItem,
   RoutePath,
+  StoreCurrency,
   StorePageRecord,
   StoreSettings,
+  SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
 } from './types';
@@ -203,6 +225,15 @@ export default function App() {
   const [resendConfigured, setResendConfigured] = useState<boolean>(false);
   const [stripeConfigured, setStripeConfigured] = useState<boolean>(false);
   const [stripeMode, setStripeMode] = useState<'test' | 'live' | 'unconfigured'>('unconfigured');
+  const [paystackConfigured, setPaystackConfigured] = useState<boolean>(false);
+  const [paystackMode, setPaystackMode] = useState<'test' | 'live' | 'unconfigured'>('unconfigured');
+  const [geminiConfigured, setGeminiConfigured] = useState<boolean>(false);
+  const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
+  const [imageSearchOpen, setImageSearchOpen] = useState<boolean>(false);
+  const currencyDetectedRef = useRef<boolean>(false);
+  const miniBagTimerRef = useRef<number | null>(null);
+  const savedIdsRef = useRef<string[]>([]);
+  const bagRef = useRef<CartItem[]>([]);
 
   // Guest browser preferences
   const [bag, setBag] = useState<CartItem[]>(() => loadGuestJson<CartItem[]>(GUEST_KEYS.bag, []));
@@ -212,6 +243,22 @@ export default function App() {
   const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() =>
     loadGuestJson<string[]>(GUEST_KEYS.recent, [])
   );
+
+  useEffect(() => {
+    savedIdsRef.current = savedIds;
+  }, [savedIds]);
+
+  useEffect(() => {
+    bagRef.current = bag;
+  }, [bag]);
+
+  useEffect(() => {
+    return () => {
+      if (miniBagTimerRef.current !== null) {
+        window.clearTimeout(miniBagTimerRef.current);
+      }
+    };
+  }, []);
 
   // Server-backed storefront state
   const [products, setProducts] = useState<Product[]>(PRODUCTS);
@@ -228,6 +275,9 @@ export default function App() {
   const [newsletterSubscribers, setNewsletterSubscribers] = useState<NewsletterSubscriber[]>([]);
   const [storePages, setStorePages] = useState<StorePageRecord[]>(INITIAL_STORE_PAGES);
   const [couriers, setCouriers] = useState<CourierPartner[]>(INITIAL_COURIERS);
+  const [lookbooks, setLookbooks] = useState<LookbookItem[]>(INITIAL_LOOKBOOKS);
+  const [supportInquiries, setSupportInquiries] = useState<SupportInquiry[]>([]);
+  const [dropWaitlist, setDropWaitlist] = useState<DropWaitlistRecord[]>([]);
 
   // Server-backed customer & admin state (hydrated after real authentication)
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -274,6 +324,11 @@ export default function App() {
     } catch {}
   }, [recentlyViewedIds]);
 
+  // Keep global FX rates synced across every formatMoney/formatCompactMoney call
+  useEffect(() => {
+    setActiveExchangeRates(settings.exchangeRates);
+  }, [settings.exchangeRates]);
+
   // Hydrate public storefront catalog & CMS from backend REST API on mount
   useEffect(() => {
     let active = true;
@@ -285,9 +340,13 @@ export default function App() {
         if (typeof data.resendConfigured === 'boolean') setResendConfigured(data.resendConfigured);
         if (typeof data.stripeConfigured === 'boolean') setStripeConfigured(data.stripeConfigured);
         if (data.stripeMode) setStripeMode(data.stripeMode);
+        if (typeof data.paystackConfigured === 'boolean') setPaystackConfigured(data.paystackConfigured);
+        if (data.paystackMode) setPaystackMode(data.paystackMode);
+        if (typeof data.geminiConfigured === 'boolean') setGeminiConfigured(data.geminiConfigured);
         if (Array.isArray(data.products)) setProducts(data.products);
         if (Array.isArray(data.collections)) setCollections(data.collections);
         if (Array.isArray(data.categories)) setCategories(data.categories);
+        if (Array.isArray(data.lookbooks)) setLookbooks(data.lookbooks);
         if (Array.isArray(data.featuredBrands)) setFeaturedBrands(data.featuredBrands);
         if (Array.isArray(data.blogPosts)) setBlogPosts(data.blogPosts);
         if (Array.isArray(data.blogCategories)) setBlogCategories(data.blogCategories);
@@ -296,7 +355,33 @@ export default function App() {
         if (data.exitPopupConfig) setExitPopupConfig(data.exitPopupConfig);
         if (Array.isArray(data.storePages)) setStorePages(data.storePages);
         if (Array.isArray(data.couriers)) setCouriers(data.couriers);
-        if (data.settings && typeof data.settings === 'object') setSettings(data.settings);
+        if (data.settings && typeof data.settings === 'object') {
+          let nextSettings = data.settings;
+          if (!currencyDetectedRef.current) {
+            currencyDetectedRef.current = true;
+            try {
+              const savedPref = localStorage.getItem('ovaii_currency_pref') as StoreCurrency | null;
+              if (savedPref === 'USD' || savedPref === 'GBP' || savedPref === 'NGN') {
+                nextSettings = { ...nextSettings, currency: savedPref };
+              } else if (nextSettings.autoDetectCurrency !== false) {
+                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+                const lang = (navigator.language || '').toLowerCase();
+                let detected: StoreCurrency | null = null;
+                if (tz === 'Africa/Lagos' || lang === 'en-ng' || lang.startsWith('en-ng')) {
+                  detected = 'NGN';
+                } else if (tz === 'Europe/London' || lang === 'en-gb' || lang.startsWith('en-gb')) {
+                  detected = 'GBP';
+                } else if (tz.startsWith('America/') || lang === 'en-us' || lang.startsWith('en-us')) {
+                  detected = 'USD';
+                }
+                if (detected) {
+                  nextSettings = { ...nextSettings, currency: detected };
+                }
+              }
+            } catch {}
+          }
+          setSettings(nextSettings);
+        }
         if (data.customReviews && typeof data.customReviews === 'object') setCustomReviews(data.customReviews);
       })
       .catch(() => {
@@ -401,6 +486,7 @@ export default function App() {
     if (typeof data.resendConfigured === 'boolean') setResendConfigured(data.resendConfigured);
     if (typeof data.stripeConfigured === 'boolean') setStripeConfigured(data.stripeConfigured);
     if (data.stripeMode) setStripeMode(data.stripeMode);
+    if (typeof data.geminiConfigured === 'boolean') setGeminiConfigured(data.geminiConfigured);
     if (Array.isArray(data.orders)) {
       setOrders(data.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
     }
@@ -416,6 +502,8 @@ export default function App() {
     if (Array.isArray(data.customers)) setUsers(data.customers);
     if (Array.isArray(data.emailTemplates)) setEmailTemplates(data.emailTemplates);
     if (Array.isArray(data.newsletterSubscribers)) setNewsletterSubscribers(data.newsletterSubscribers);
+    if (Array.isArray(data.supportInquiries)) setSupportInquiries(data.supportInquiries);
+    if (Array.isArray(data.dropWaitlist)) setDropWaitlist(data.dropWaitlist);
   }, []);
 
   const navigate = useCallback(
@@ -557,17 +645,74 @@ export default function App() {
 
   const handleToggleSave = useCallback(
     (productId: string) => {
+      const exists = savedIdsRef.current.includes(productId);
+      const prod = products.find((p) => p.id === productId);
+      const img = prod?.colourways[0]?.image ?? prod?.image;
+      triggerFlyToIcon({
+        target: 'saved',
+        direction: exists ? 'from-icon' : 'to-icon',
+        imageSrc: img?.src,
+        imagePosition: img?.objectPosition,
+      });
       setSavedIds((prev) => {
-        const exists = prev.includes(productId);
-        showToast(exists ? 'Removed from Saved Items' : 'Saved for later');
-        return exists ? prev.filter((id) => id !== productId) : [productId, ...prev];
+        const already = prev.includes(productId);
+        const next = already ? prev.filter((id) => id !== productId) : [productId, ...prev];
+        showToast(already ? 'Removed from Saved Items' : 'Saved for later');
+        if (isSignedIn) {
+          void api.saveCustomerSavedIds(next).catch(() => {});
+        }
+        return next;
       });
     },
-    [showToast]
+    [isSignedIn, products, showToast]
   );
 
+  const handleSubscribeRestock = useCallback(
+    (title: string, productId?: string, size?: string, emailOverride?: string) => {
+      const targetEmail = (emailOverride || (isSignedIn ? profile.email : '')).trim().toLowerCase();
+      if (!productId || !targetEmail) {
+        showToast(`Restock alert set for ${title}`);
+        return;
+      }
+      void api
+        .subscribeRestockAlert({ productId, size, email: targetEmail })
+        .then((res) => {
+          showToast(
+            res.alreadySubscribed
+              ? `You're already on the restock list for ${title}`
+              : `Restock alert emailed to ${targetEmail} when ${title} returns`
+          );
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Unable to save restock alert');
+        });
+    },
+    [isSignedIn, profile.email, showToast]
+  );
+
+  const scheduleMiniBagOpen = useCallback((delayMs: number) => {
+    if (miniBagTimerRef.current !== null) {
+      window.clearTimeout(miniBagTimerRef.current);
+      miniBagTimerRef.current = null;
+    }
+    setMiniBagAddedBanner(true);
+    if (prefersReducedMotion() || delayMs <= 0) {
+      setMiniBagOpen(true);
+      return;
+    }
+    miniBagTimerRef.current = window.setTimeout(() => {
+      miniBagTimerRef.current = null;
+      setMiniBagOpen(true);
+    }, delayMs);
+  }, []);
+
   const handleAddToBag = useCallback(
-    (product: Product, size: string, colour?: Colourway) => {
+    (
+      product: Product,
+      size: string,
+      colour?: Colourway,
+      options?: { delayMs?: number; skipMiniBagOpen?: boolean }
+    ) => {
       const resolvedColour = colour ?? product.colourways[0];
       const key = `${product.id}__${resolvedColour.id}__${size}`;
       setBag((prev) => {
@@ -588,19 +733,65 @@ export default function App() {
         ];
       });
       trackEvent({ type: 'add_to_bag', productId: product.id });
-      setMiniBagAddedBanner(true);
-      setMiniBagOpen(true);
+      const img = resolvedColour?.image ?? product.image;
+      triggerFlyToIcon({
+        target: 'bag',
+        imageSrc: img?.src,
+        imagePosition: img?.objectPosition,
+        delayMs: options?.delayMs,
+      });
+      if (!options?.skipMiniBagOpen) {
+        scheduleMiniBagOpen(FLY_DURATION_MS - 40);
+      }
     },
-    [trackEvent]
+    [trackEvent, scheduleMiniBagOpen]
   );
 
-  const handleUpdateQty = useCallback((key: string, delta: number) => {
-    setBag((prev) =>
-      prev
-        .map((i) => (i.key === key ? { ...i, quantity: i.quantity + delta } : i))
-        .filter((i) => i.quantity > 0)
-    );
-  }, []);
+  const handleAddLookToBag = useCallback(
+    (lookbook: LookbookItem, items: Product[]) => {
+      let lastDelay = 0;
+      items.forEach((prod, idx) => {
+        const cw = prod.colourways[0];
+        if (!cw) return;
+        const size = prod.sizes[0] ?? 'One Size';
+        const delayMs = idx * 95;
+        lastDelay = delayMs;
+        handleAddToBag(prod, size, cw, { delayMs, skipMiniBagOpen: true });
+      });
+      if (items.length > 0) {
+        scheduleMiniBagOpen(lastDelay + FLY_DURATION_MS - 40);
+      }
+      showToast(
+        lookbook.bundleDiscountPercent > 0
+          ? `Added "${lookbook.title}" (${lookbook.bundleDiscountPercent}% bundle discount applied in bag)`
+          : `Added "${lookbook.title}" to your bag`
+      );
+    },
+    [handleAddToBag, scheduleMiniBagOpen, showToast]
+  );
+
+  const handleUpdateQty = useCallback(
+    (key: string, delta: number) => {
+      const target = bagRef.current.find((i) => i.key === key);
+      if (target && target.quantity + delta <= 0) {
+        const prod = products.find((p) => p.id === target.productId);
+        const cw = prod?.colourways.find((c) => c.id === target.colourId) ?? prod?.colourways[0];
+        const img = cw?.image ?? prod?.image;
+        triggerFlyToIcon({
+          target: 'bag',
+          direction: 'from-icon',
+          imageSrc: img?.src,
+          imagePosition: img?.objectPosition,
+        });
+      }
+      setBag((prev) =>
+        prev
+          .map((i) => (i.key === key ? { ...i, quantity: i.quantity + delta } : i))
+          .filter((i) => i.quantity > 0)
+      );
+    },
+    [products]
+  );
 
   const handleUpdateSize = useCallback((key: string, newSize: string) => {
     setBag((prev) => {
@@ -617,17 +808,40 @@ export default function App() {
     });
   }, []);
 
-  const handleRemoveBagItem = useCallback((key: string) => {
-    setBag((prev) => prev.filter((i) => i.key !== key));
-  }, []);
+  const handleRemoveBagItem = useCallback(
+    (key: string) => {
+      const target = bagRef.current.find((i) => i.key === key);
+      if (target) {
+        const prod = products.find((p) => p.id === target.productId);
+        const cw = prod?.colourways.find((c) => c.id === target.colourId) ?? prod?.colourways[0];
+        const img = cw?.image ?? prod?.image;
+        triggerFlyToIcon({
+          target: 'bag',
+          direction: 'from-icon',
+          imageSrc: img?.src,
+          imagePosition: img?.objectPosition,
+        });
+      }
+      setBag((prev) => prev.filter((i) => i.key !== key));
+    },
+    [products]
+  );
 
   const handleMoveToSaved = useCallback(
     (item: CartItem) => {
+      const prod = products.find((p) => p.id === item.productId);
+      const cw = prod?.colourways.find((c) => c.id === item.colourId) ?? prod?.colourways[0];
+      const img = cw?.image ?? prod?.image;
+      triggerFlyToIcon({
+        target: 'saved',
+        imageSrc: img?.src,
+        imagePosition: img?.objectPosition,
+      });
       setSavedIds((prev) => (prev.includes(item.productId) ? prev : [item.productId, ...prev]));
       setBag((prev) => prev.filter((i) => i.key !== item.key));
       showToast('Moved to Saved Items');
     },
-    [showToast]
+    [products, showToast]
   );
 
   const handleApplyPromo = useCallback(
@@ -1023,15 +1237,37 @@ export default function App() {
         .createBroadcast(b)
         .then((res) => {
           setBroadcasts(res.broadcasts);
-          showToast('Campaign broadcast dispatched');
+          const bc = res.broadcast;
+          if (bc.deliveryProvider === 'resend') {
+            showToast(`Broadcast sent: ${bc.sentCount ?? 0}/${bc.recipients} delivered`);
+          } else {
+            showToast('Broadcast saved — configure RESEND_API_KEY to email subscribers');
+          }
         })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to send broadcast'));
     },
     [showToast]
   );
-  const handleRemindAbandonedCart = useCallback((id: string) => {
-    setAbandonedCarts((prev) => prev.map((c) => (c.id === id ? { ...c, reminded: true } : c)));
-  }, []);
+  const handleRemindAbandonedCart = useCallback(
+    (id: string) => {
+      api
+        .remindAbandonedCart(id)
+        .then((res) => {
+          setAbandonedCarts((prev) => prev.map((c) => (c.id === id ? res.cart : c)));
+          if (res.emailDelivery.sent) {
+            showToast('Recovery email sent via Resend');
+          } else if (res.emailDelivery.provider === 'unconfigured') {
+            showToast('Configure RESEND_API_KEY to send recovery emails');
+          } else {
+            showToast(res.emailDelivery.error || 'Could not send recovery email');
+          }
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to send reminder');
+        });
+    },
+    [showToast]
+  );
 
   const handleAddTeamMember = useCallback(
     (member: TeamMember & { password?: string }) => {
@@ -1285,13 +1521,17 @@ export default function App() {
         setOrders(payload.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) })));
       }
       if (Array.isArray(payload.returns)) setReturns(payload.returns);
-      if (Array.isArray(payload.savedIds) && payload.savedIds.length) {
-        setSavedIds((prev) => Array.from(new Set([...payload.savedIds, ...prev])));
+      if (Array.isArray(payload.savedIds) || savedIds.length > 0) {
+        setSavedIds((prev) => {
+          const merged = Array.from(new Set([...(payload.savedIds ?? []), ...prev]));
+          void api.saveCustomerSavedIds(merged).catch(() => {});
+          return merged;
+        });
       }
       setIsSignedIn(true);
       showToast(`Welcome back, ${payload.profile?.name?.split(' ')[0] || 'there'}`);
     },
-    [showToast]
+    [showToast, savedIds.length]
   );
 
   const handleCustomerSignOut = useCallback(() => {
@@ -1560,8 +1800,17 @@ export default function App() {
             }
           }}
           topUtilityBar={topUtilityBar}
-          onCurrencyChange={(currency) => handleUpdateSettings({ currency })}
+          onCurrencyChange={(currency) => {
+            try {
+              localStorage.setItem('ovaii_currency_pref', currency);
+            } catch {}
+            setSettings((prev) => ({ ...prev, currency }));
+            if (adminSession) {
+              handleUpdateSettings({ currency });
+            }
+          }}
           onOpenCmsLink={handleOpenCmsLink}
+          onOpenImageSearch={() => setImageSearchOpen(true)}
         />
       )}
 
@@ -1599,6 +1848,9 @@ export default function App() {
                   <ProductCard
                     key={product.id}
                     product={product}
+                    currency={settings.currency}
+                    showQuickView={settings.enableQuickView !== false}
+                    onQuickView={setQuickViewProduct}
                     isSaved={savedIds.includes(product.id)}
                     onToggleSave={handleToggleSave}
                     onSelect={(p) => openProduct(p)}
@@ -1613,32 +1865,46 @@ export default function App() {
             products={products}
             settings={settings}
             featuredBrands={featuredBrands}
+            lookbooks={lookbooks}
             onNavigate={navigate}
             onSelectBrand={handleSelectFeaturedBrand}
             savedIds={savedIds}
             onToggleSave={handleToggleSave}
             onSelectProduct={(p) => openProduct(p)}
+            onQuickView={setQuickViewProduct}
             onQuickAdd={(p, size) => handleAddToBag(p, size)}
+            onAddLookToBag={handleAddLookToBag}
           />
         ) : route === 'product' && activeProduct ? (
-          <ProductDetailPage
-            product={activeProduct}
-            products={products}
-            settings={settings}
-            initialColourId={activeColourId}
-            isSaved={savedIds.includes(activeProduct.id)}
-            savedIds={savedIds}
-            recentlyViewedIds={recentlyViewedIds}
-            customReviews={customReviews[activeProduct.id] ?? []}
-            onAddReview={handleAddReview}
-            onToggleSave={handleToggleSave}
-            onAddToBag={handleAddToBag}
-            onSelectProduct={(p) => openProduct(p)}
-            onNavigate={(next) => navigate(next)}
-          />
+          <Suspense
+            fallback={
+              <div className="min-h-[60vh] flex items-center justify-center">
+                <OvaiiSpinner size="lg" />
+              </div>
+            }
+          >
+            <ProductDetailPage
+              product={activeProduct}
+              products={products}
+              settings={settings}
+              initialColourId={activeColourId}
+              isSaved={savedIds.includes(activeProduct.id)}
+              savedIds={savedIds}
+              recentlyViewedIds={recentlyViewedIds}
+              customReviews={customReviews[activeProduct.id] ?? []}
+              customerEmail={isSignedIn ? profile.email : undefined}
+              onAddReview={handleAddReview}
+              onToggleSave={handleToggleSave}
+              onAddToBag={handleAddToBag}
+              onNotifyRestock={handleSubscribeRestock}
+              onSelectProduct={(p) => openProduct(p)}
+              onNavigate={(next) => navigate(next)}
+            />
+          </Suspense>
         ) : route === 'bag' ? (
           <BagPage
             products={products}
+            lookbooks={lookbooks}
             settings={settings}
             items={bag}
             savedIds={savedIds}
@@ -1656,70 +1922,92 @@ export default function App() {
             onNavigate={(next) => navigate(next)}
           />
         ) : route === 'checkout' ? (
-          <CheckoutPage
-            products={products}
-            couriers={couriers}
-            settings={settings}
-            items={bag}
-            promoApplied={promoApplied}
-            appliedPromo={appliedPromo}
-            appliedPromoCode={appliedPromo?.code}
-            customerProfile={isSignedIn ? profile : undefined}
-            stripeConfigured={stripeConfigured}
-            stripeMode={stripeMode}
-            onPlaceOrder={handlePlaceOrder}
-            onStripeConfirmed={handleStripeConfirmed}
-            onNavigate={(next) => navigate(next)}
-          />
+          <Suspense
+            fallback={
+              <div className="min-h-[60vh] flex items-center justify-center">
+                <OvaiiSpinner size="lg" />
+              </div>
+            }
+          >
+            <CheckoutPage
+              products={products}
+              couriers={couriers}
+              lookbooks={lookbooks}
+              settings={settings}
+              items={bag}
+              promoApplied={promoApplied}
+              appliedPromo={appliedPromo}
+              appliedPromoCode={appliedPromo?.code}
+              customerProfile={isSignedIn ? profile : undefined}
+              stripeConfigured={stripeConfigured}
+              stripeMode={stripeMode}
+              paystackConfigured={paystackConfigured}
+              paystackMode={paystackMode}
+              onPlaceOrder={handlePlaceOrder}
+              onStripeConfirmed={handleStripeConfirmed}
+              onNavigate={(next) => navigate(next)}
+            />
+          </Suspense>
         ) : route === 'saved' ? (
           <SavedPage
             products={products}
             settings={settings}
             savedIds={savedIds}
             isSignedIn={isSignedIn}
+            customerEmail={isSignedIn ? profile.email : undefined}
             onRemove={handleToggleSave}
             onMoveToBag={(p, size, colour) => handleAddToBag(p, size, colour)}
             onSelectProduct={(p) => openProduct(p)}
-            onNotifyRestock={(title) => showToast(`Restock alert set for ${title}`)}
+            onNotifyRestock={handleSubscribeRestock}
             onNavigate={(next) => navigate(next)}
           />
         ) : route === 'account' ? (
           isSignedIn ? (
-            <AccountPage
-              profile={profile}
-              settings={settings}
-              products={products}
-              orders={orders}
-              savedIds={savedIds}
-              recentlyViewedIds={recentlyViewedIds}
-              addresses={addresses}
-              returns={returns}
-              notifications={notifications}
-              bagCount={bagCount}
-              isSignedIn={isSignedIn}
-              onSetSignedIn={(next) => {
-                if (!next) {
-                  handleCustomerSignOut();
-                } else {
-                  setIsSignedIn(true);
+            <Suspense
+              fallback={
+                <div className="min-h-[60vh] flex items-center justify-center">
+                  <OvaiiSpinner size="lg" />
+                </div>
+              }
+            >
+              <AccountPage
+                profile={profile}
+                settings={settings}
+                products={products}
+                orders={orders}
+                savedIds={savedIds}
+                recentlyViewedIds={recentlyViewedIds}
+                addresses={addresses}
+                returns={returns}
+                notifications={notifications}
+                bagCount={bagCount}
+                isSignedIn={isSignedIn}
+                onSetSignedIn={(next) => {
+                  if (!next) {
+                    handleCustomerSignOut();
+                  } else {
+                    setIsSignedIn(true);
+                  }
+                }}
+                onUpdateProfile={handleUpdateProfile}
+                onUpdatePassword={handleUpdateCustomerPassword}
+                onAddAddress={handleAddAddress}
+                onUpdateAddress={handleUpdateAddress}
+                onDeleteAddress={handleDeleteAddress}
+                onSetDefaultAddress={handleSetDefaultAddress}
+                onSubmitReturn={handleSubmitReturn}
+                onMarkNotificationRead={handleMarkNotificationRead}
+                onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+                onToggleSave={handleToggleSave}
+                onAddToBag={handleAddToBag}
+                onReorder={handleReorder}
+                onSelectProduct={(p) => openProduct(p)}
+                onNotifyBackInStock={(title, productId) =>
+                  handleSubscribeRestock(title, productId, undefined, profile.email)
                 }
-              }}
-              onUpdateProfile={handleUpdateProfile}
-              onUpdatePassword={handleUpdateCustomerPassword}
-              onAddAddress={handleAddAddress}
-              onUpdateAddress={handleUpdateAddress}
-              onDeleteAddress={handleDeleteAddress}
-              onSetDefaultAddress={handleSetDefaultAddress}
-              onSubmitReturn={handleSubmitReturn}
-              onMarkNotificationRead={handleMarkNotificationRead}
-              onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
-              onToggleSave={handleToggleSave}
-              onAddToBag={handleAddToBag}
-              onReorder={handleReorder}
-              onSelectProduct={(p) => openProduct(p)}
-              onNotifyBackInStock={(title) => showToast(`Restock alert set for ${title}`)}
-              onNavigate={(next) => navigate(next)}
-            />
+                onNavigate={(next) => navigate(next)}
+              />
+            </Suspense>
           ) : (
             <CustomerAuthGate
               savedCount={savedIds.length}
@@ -1740,102 +2028,118 @@ export default function App() {
               <OvaiiSpinner size="lg" tone="light" />
             </div>
           ) : adminSession ? (
-            <AdminDashboard
-              products={products}
-              orders={orders}
-              returns={returns}
-              dispatches={dispatches}
-              collections={collections}
-              categories={categories}
-              analytics={analytics}
-              discounts={discounts}
-              campaigns={campaigns}
-              broadcasts={broadcasts}
-              abandonedCarts={abandonedCarts}
-              activityLog={activityLog}
-              team={team}
-              users={users}
-              settings={settings}
-              dbEngine={dbEngine}
-              resendConfigured={resendConfigured}
-              adminSession={adminSession}
-              onAdminSignOut={() => {
-                setAdminToken(null);
-                setAdminSession(null);
-                setDispatches([]);
-                setTeam([]);
-                setUsers([]);
-                setAbandonedCarts([]);
-                setActivityLog([]);
-                setBroadcasts([]);
-                if (!isSignedIn) {
-                  setOrders([]);
-                  setReturns([]);
-                }
-                showToast('Signed out of Admin Portal');
-              }}
-              onAddProduct={handleAddProduct}
-              onUpdateProduct={handleUpdateProduct}
-              onDeleteProduct={handleDeleteProduct}
-              onUpdateOrder={handleUpdateOrder}
-              onReviewReturn={handleReviewReturn}
-              onAddCollection={handleAddCollection}
-              onUpdateCollection={handleUpdateCollection}
-              onToggleCollection={handleToggleCollection}
-              onDeleteCollection={handleDeleteCollection}
-              onAddCategory={handleAddCategory}
-              onUpdateCategory={handleUpdateCategory}
-              onDeleteCategory={handleDeleteCategory}
-              onAddDiscount={handleAddDiscount}
-              onToggleDiscount={handleToggleDiscount}
-              onDeleteDiscount={handleDeleteDiscount}
-              onAddCampaign={handleAddCampaign}
-              onDeleteCampaign={handleDeleteCampaign}
-              onSendBroadcast={handleSendBroadcast}
-              onRemindAbandonedCart={handleRemindAbandonedCart}
-              onAddTeamMember={handleAddTeamMember}
-              onUpdateTeamMember={handleUpdateTeamMember}
-              onRemoveTeamMember={handleRemoveTeamMember}
-              onAddUser={handleAddUser}
-              onUpdateUser={handleUpdateUser}
-              onRemoveUser={handleRemoveUser}
-              onUpdateSettings={handleUpdateSettings}
-              onMigrateCatalog={handleMigrateCatalog}
-              onDispatchesUpdated={setDispatches}
-              onNavigate={(next) => navigate(next)}
-              featuredBrands={featuredBrands}
-              onAddBrand={handleAddBrand}
-              onUpdateBrand={handleUpdateBrand}
-              onDeleteBrand={handleDeleteBrand}
-              blogPosts={blogPosts}
-              blogCategories={blogCategories}
-              onAddBlogCategory={handleAddBlogCategory}
-              onDeleteBlogCategory={handleDeleteBlogCategory}
-              onAddBlogPost={handleAddBlogPost}
-              onUpdateBlogPost={handleUpdateBlogPost}
-              onDeleteBlogPost={handleDeleteBlogPost}
-              onPreviewBlog={(slug) => openBlogPost(slug ?? null)}
-              topUtilityBar={topUtilityBar}
-              onUpdateTopUtilityBar={handleUpdateTopUtilityBar}
-              footerConfig={footerConfig}
-              onUpdateFooterConfig={handleUpdateFooterConfig}
-              storePages={storePages}
-              onAddStorePage={handleAddStorePage}
-              onUpdateStorePage={handleUpdateStorePage}
-              onDeleteStorePage={handleDeleteStorePage}
-              onPreviewPage={(slug) => openStorePage(slug)}
-              couriers={couriers}
-              onAddCourier={handleAddCourier}
-              onUpdateCourier={handleUpdateCourier}
-              onDeleteCourier={handleDeleteCourier}
-              emailTemplates={emailTemplates}
-              onUpdateEmailTemplate={handleUpdateEmailTemplate}
-              onResetEmailTemplate={handleResetEmailTemplate}
-              exitPopupConfig={exitPopupConfig}
-              newsletterSubscribers={newsletterSubscribers}
-              onSaveExitPopupConfig={handleSaveExitPopupConfig}
-              onDeleteNewsletterSubscriber={handleDeleteNewsletterSubscriber}
-            />
+            <Suspense
+              fallback={
+                <div className="bg-[#121212] min-h-screen flex items-center justify-center px-4">
+                  <OvaiiSpinner size="lg" tone="light" />
+                </div>
+              }
+            >
+              <AdminDashboard
+                products={products}
+                orders={orders}
+                returns={returns}
+                dispatches={dispatches}
+                collections={collections}
+                categories={categories}
+                analytics={analytics}
+                discounts={discounts}
+                campaigns={campaigns}
+                broadcasts={broadcasts}
+                abandonedCarts={abandonedCarts}
+                activityLog={activityLog}
+                team={team}
+                users={users}
+                settings={settings}
+                dbEngine={dbEngine}
+                resendConfigured={resendConfigured}
+                adminSession={adminSession}
+                onAdminSignOut={() => {
+                  setAdminToken(null);
+                  setAdminSession(null);
+                  setDispatches([]);
+                  setTeam([]);
+                  setUsers([]);
+                  setAbandonedCarts([]);
+                  setActivityLog([]);
+                  setBroadcasts([]);
+                  if (!isSignedIn) {
+                    setOrders([]);
+                    setReturns([]);
+                  }
+                  showToast('Signed out of Admin Portal');
+                }}
+                onAddProduct={handleAddProduct}
+                onUpdateProduct={handleUpdateProduct}
+                onDeleteProduct={handleDeleteProduct}
+                onUpdateOrder={handleUpdateOrder}
+                onReviewReturn={handleReviewReturn}
+                onAddCollection={handleAddCollection}
+                onUpdateCollection={handleUpdateCollection}
+                onToggleCollection={handleToggleCollection}
+                onDeleteCollection={handleDeleteCollection}
+                onAddCategory={handleAddCategory}
+                onUpdateCategory={handleUpdateCategory}
+                onDeleteCategory={handleDeleteCategory}
+                onAddDiscount={handleAddDiscount}
+                onToggleDiscount={handleToggleDiscount}
+                onDeleteDiscount={handleDeleteDiscount}
+                onAddCampaign={handleAddCampaign}
+                onDeleteCampaign={handleDeleteCampaign}
+                onSendBroadcast={handleSendBroadcast}
+                onRemindAbandonedCart={handleRemindAbandonedCart}
+                onAddTeamMember={handleAddTeamMember}
+                onUpdateTeamMember={handleUpdateTeamMember}
+                onRemoveTeamMember={handleRemoveTeamMember}
+                onAddUser={handleAddUser}
+                onUpdateUser={handleUpdateUser}
+                onRemoveUser={handleRemoveUser}
+                onUpdateSettings={handleUpdateSettings}
+                onMigrateCatalog={handleMigrateCatalog}
+                onDispatchesUpdated={setDispatches}
+                onNavigate={(next) => navigate(next)}
+                featuredBrands={featuredBrands}
+                onAddBrand={handleAddBrand}
+                onUpdateBrand={handleUpdateBrand}
+                onDeleteBrand={handleDeleteBrand}
+                blogPosts={blogPosts}
+                blogCategories={blogCategories}
+                onAddBlogCategory={handleAddBlogCategory}
+                onDeleteBlogCategory={handleDeleteBlogCategory}
+                onAddBlogPost={handleAddBlogPost}
+                onUpdateBlogPost={handleUpdateBlogPost}
+                onDeleteBlogPost={handleDeleteBlogPost}
+                onPreviewBlog={(slug) => openBlogPost(slug ?? null)}
+                topUtilityBar={topUtilityBar}
+                onUpdateTopUtilityBar={handleUpdateTopUtilityBar}
+                footerConfig={footerConfig}
+                onUpdateFooterConfig={handleUpdateFooterConfig}
+                storePages={storePages}
+                onAddStorePage={handleAddStorePage}
+                onUpdateStorePage={handleUpdateStorePage}
+                onDeleteStorePage={handleDeleteStorePage}
+                onPreviewPage={(slug) => openStorePage(slug)}
+                couriers={couriers}
+                onAddCourier={handleAddCourier}
+                onUpdateCourier={handleUpdateCourier}
+                onDeleteCourier={handleDeleteCourier}
+                emailTemplates={emailTemplates}
+                onUpdateEmailTemplate={handleUpdateEmailTemplate}
+                onResetEmailTemplate={handleResetEmailTemplate}
+                exitPopupConfig={exitPopupConfig}
+                newsletterSubscribers={newsletterSubscribers}
+                onSaveExitPopupConfig={handleSaveExitPopupConfig}
+                onDeleteNewsletterSubscriber={handleDeleteNewsletterSubscriber}
+                lookbooks={lookbooks}
+                onLookbooksChange={setLookbooks}
+                supportInquiries={supportInquiries}
+                onSupportInquiriesChange={setSupportInquiries}
+                dropWaitlist={dropWaitlist}
+                onDropWaitlistChange={setDropWaitlist}
+                onProductsReplaced={setProducts}
+                geminiConfigured={geminiConfigured}
+              />
+            </Suspense>
           ) : (
             <AdminAuthGate
               onSignIn={(session) => {
@@ -1879,19 +2183,27 @@ export default function App() {
             onQuickAdd={(p, size) => handleAddToBag(p, size)}
           />
         ) : route === 'blog' ? (
-          <BlogPage
-            posts={blogPosts}
-            categories={blogCategories}
-            activeSlug={activeBlogSlug}
-            products={products}
-            settings={settings}
-            savedIds={savedIds}
-            onSelectPost={(slug) => openBlogPost(slug)}
-            onToggleSave={handleToggleSave}
-            onSelectProduct={(p) => openProduct(p)}
-            onQuickAdd={(p, size) => handleAddToBag(p, size)}
-            onNavigate={(next) => navigate(next)}
-          />
+          <Suspense
+            fallback={
+              <div className="min-h-[60vh] flex items-center justify-center">
+                <OvaiiSpinner size="lg" />
+              </div>
+            }
+          >
+            <BlogPage
+              posts={blogPosts}
+              categories={blogCategories}
+              activeSlug={activeBlogSlug}
+              products={products}
+              settings={settings}
+              savedIds={savedIds}
+              onSelectPost={(slug) => openBlogPost(slug)}
+              onToggleSave={handleToggleSave}
+              onSelectProduct={(p) => openProduct(p)}
+              onQuickAdd={(p, size) => handleAddToBag(p, size)}
+              onNavigate={(next) => navigate(next)}
+            />
+          </Suspense>
         ) : route === 'page' ||
           route === 'faq' ||
           route === 'delivery' ||
@@ -1923,6 +2235,7 @@ export default function App() {
             savedIds={savedIds}
             onToggleSave={handleToggleSave}
             onSelectProduct={(p) => openProduct(p)}
+            onQuickView={setQuickViewProduct}
             onQuickAdd={(p, size) => handleAddToBag(p, size)}
             onNavigate={(next) => navigate(next)}
           />
@@ -1946,6 +2259,46 @@ export default function App() {
         onOpenCmsLink={handleOpenCmsLink}
         onSubscribed={() => showToast('Thanks for joining the OVAII newsletter!')}
       />
+
+      <QuickViewModal
+        product={quickViewProduct}
+        currency={settings.currency}
+        isSaved={quickViewProduct ? savedIds.includes(quickViewProduct.id) : false}
+        onClose={() => setQuickViewProduct(null)}
+        onToggleSave={handleToggleSave}
+        onAddToBag={({ productId, colourId, size }) => {
+          const prod = products.find((p) => p.id === productId);
+          if (!prod) return;
+          const cw = prod.colourways.find((c) => c.id === colourId) ?? prod.colourways[0];
+          handleAddToBag(prod, size, cw);
+        }}
+        onOpenFullProduct={(productId) => {
+          setQuickViewProduct(null);
+          handleOpenProductById(productId);
+        }}
+        defaultEmail={isSignedIn ? profile.email : undefined}
+      />
+
+      <ImageSearchModal
+        open={imageSearchOpen}
+        currency={settings.currency}
+        onClose={() => setImageSearchOpen(false)}
+        onOpenProduct={(productId) => {
+          setImageSearchOpen(false);
+          handleOpenProductById(productId);
+        }}
+      />
+
+      <SupportWidget
+        hidden={route === 'admin' || settings.enableSupportWidget === false}
+        label={settings.supportWidgetLabel}
+        defaultName={isSignedIn ? profile.name : ''}
+        defaultEmail={isSignedIn ? profile.email : ''}
+      />
+
+      <OfflineIndicator />
+
+      <FlyToIconLayer />
 
       {toast && (
         <div

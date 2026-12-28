@@ -23,6 +23,7 @@ import {
 import {
   createCleanInitialState,
   getDatabaseEngine,
+  getSupabaseClient,
   getSupabaseStatus,
   loadStoreState,
   mutateStoreState,
@@ -44,9 +45,22 @@ import {
   retrieveStripeCheckoutSession,
   verifyStripeWebhookEvent,
 } from './server/stripeService.ts';
+import {
+  getPaystackMode,
+  initializePaystackTransaction,
+  isPaystackConfigured,
+  orderTotalToPaystackMinorUnits,
+  verifyPaystackTransaction,
+  verifyPaystackWebhookSignature,
+} from './server/paystackService.ts';
+import {
+  analyzeProductSearchImage,
+  isGeminiConfigured,
+  rankProductsByImageAttributes,
+} from './server/geminiService.ts';
 import { buildCarrierTrackingUrl } from './src/data/cmsSeeds.ts';
 import { INITIAL_EMAIL_TEMPLATES } from './src/data/emailTemplatesSeed.ts';
-import { getVariantStock, makeVariantKey } from './src/utils/inventory.ts';
+import { getTotalVariantStock, getVariantStock, makeVariantKey } from './src/utils/inventory.ts';
 import { normalizeOrderStatus, normalizeTeamRole, type TeamRole } from './src/utils/layout.ts';
 import {
   createOrderDispatches,
@@ -61,21 +75,25 @@ import type {
   CourierPartner,
   CustomerAddress,
   DiscountCode,
+  DropWaitlistRecord,
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
   ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
+  LookbookItem,
   MarketingCampaign,
   NewsletterSubscriber,
   OrderRecord,
   Product,
+  RestockAlertRecord,
   ReturnRequest,
   ReturnStatus,
   ReviewItem,
   StorePageRecord,
   StoreSettings,
+  SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
 } from './src/types.ts';
@@ -245,6 +263,28 @@ async function startServer(): Promise<void> {
     })
   );
 
+  // Strict opt-in CORS for separately hosted frontends (e.g., Vercel with VITE_API_BASE_URL)
+  const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (allowedOrigins.length > 0) {
+    app.use('/api', (req: Request, res: Response, next: express.NextFunction) => {
+      const origin = String(req.headers.origin ?? '').replace(/\/+$/, '');
+      if (origin && allowedOrigins.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+        if (req.method === 'OPTIONS') {
+          res.status(204).end();
+          return;
+        }
+      }
+      next();
+    });
+  }
+
   // Stripe webhook (must use raw body BEFORE express.json())
   app.post(
     '/api/webhooks/stripe',
@@ -277,7 +317,21 @@ async function startServer(): Promise<void> {
             if (seen.includes(event.id)) return { status: 'duplicate' as const };
             const order = state.orders.find((o) => o.orderNumber === orderNumber);
             if (!order) return { status: 'not_found' as const };
-            const expectedAmount = orderTotalToStripeMinorUnits(order.total, state.settings.currency);
+            const lockedCurrency = order.currency ?? state.settings.currency;
+            if (
+              session.currency &&
+              session.currency.toLowerCase() !== lockedCurrency.toLowerCase()
+            ) {
+              return { status: 'amount_mismatch' as const };
+            }
+            const expectedAmount =
+              typeof order.expectedMinorAmount === 'number' && order.expectedMinorAmount > 0
+                ? order.expectedMinorAmount
+                : orderTotalToStripeMinorUnits(
+                    order.total,
+                    lockedCurrency,
+                    state.settings.exchangeRates
+                  );
             if (
               typeof session.amount_total !== 'number' ||
               session.amount_total !== expectedAmount
@@ -287,6 +341,8 @@ async function startServer(): Promise<void> {
             const transitioned = order.paymentStatus !== 'Paid';
             if (transitioned) {
               order.paymentStatus = 'Paid';
+              order.expiresAtIso = undefined;
+              order.paymentSessionId = session.id;
               if (order.status === 'Pending payment') {
                 order.status = 'Paid';
               }
@@ -345,6 +401,138 @@ async function startServer(): Promise<void> {
       }
 
       res.json({ received: true });
+    }
+  );
+
+  // Paystack webhook (HMAC-SHA512 on raw body BEFORE express.json())
+  app.post(
+    '/api/webhooks/paystack',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    async (req: Request, res: Response) => {
+      if (!isPaystackConfigured()) {
+        res.status(503).json({ error: 'Paystack webhook is not configured.' });
+        return;
+      }
+      const sig = String(req.headers['x-paystack-signature'] ?? '').trim();
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      if (!sig || !verifyPaystackWebhookSignature(rawBody, sig)) {
+        recordSecurityEvent('paystack_webhook_invalid_signature', req);
+        res.status(401).json({ error: 'Invalid Paystack webhook signature.' });
+        return;
+      }
+
+      try {
+        const event = JSON.parse(rawBody.toString('utf8')) as {
+          event?: string;
+          data?: {
+            id?: number | string;
+            reference?: string;
+            status?: string;
+            amount?: number;
+            currency?: string;
+            metadata?: { orderNumber?: string };
+          };
+        };
+
+        if (event.event === 'charge.success' && event.data?.status === 'success') {
+          const eventId = `paystack:${event.data.id ?? event.data.reference ?? ''}`;
+          const orderNumber = String(event.data.metadata?.orderNumber ?? '').trim();
+          const reference = String(event.data.reference ?? '').trim();
+          if (orderNumber && reference) {
+            const outcome = await mutateStoreState((state) => {
+              const seen = state.processedWebhookIds ?? [];
+              if (seen.includes(eventId)) return { status: 'duplicate' as const };
+              const order = state.orders.find(
+                (o) => o.orderNumber.toLowerCase() === orderNumber.toLowerCase()
+              );
+              if (!order) return { status: 'not_found' as const };
+              const lockedCurrency = order.currency ?? state.settings.currency;
+              if (
+                event.data?.currency &&
+                event.data.currency.toUpperCase() !== lockedCurrency.toUpperCase()
+              ) {
+                return { status: 'amount_mismatch' as const };
+              }
+              const expectedAmount =
+                typeof order.expectedMinorAmount === 'number' && order.expectedMinorAmount > 0
+                  ? order.expectedMinorAmount
+                  : orderTotalToPaystackMinorUnits(
+                      order.total,
+                      lockedCurrency,
+                      state.settings.exchangeRates
+                    );
+              if (
+                typeof event.data?.amount !== 'number' ||
+                Math.round(event.data.amount) !== Math.round(expectedAmount)
+              ) {
+                return { status: 'amount_mismatch' as const };
+              }
+              const transitioned = order.paymentStatus !== 'Paid';
+              if (transitioned) {
+                order.paymentStatus = 'Paid';
+                order.expiresAtIso = undefined;
+                order.paymentSessionId = reference;
+                if (order.status === 'Pending payment') {
+                  order.status = 'Paid';
+                }
+                order.trackingEvents = [
+                  {
+                    label: `Payment confirmed via Paystack (${getPaystackMode() === 'live' ? 'Live' : 'Test'} mode)`,
+                    timestamp: nowLabel(),
+                    location: 'Paystack',
+                  },
+                  ...(order.trackingEvents ?? []),
+                ];
+                appendActivity(state, `Paystack verified payment for #${order.orderNumber}`, 'order', 'Paystack Webhook');
+              }
+              state.processedWebhookIds = [eventId, ...seen].slice(0, 500);
+              return {
+                status: 'processed' as const,
+                transitioned,
+                order,
+                settings: state.settings,
+                templates: state.emailTemplates,
+                products: state.products,
+              };
+            });
+
+            if (outcome.status === 'amount_mismatch') {
+              recordSecurityEvent('paystack_webhook_amount_mismatch', req, { eventId, orderNumber });
+              res.status(400).json({ error: 'Paystack payment amount mismatch.' });
+              return;
+            }
+
+            if (outcome.status === 'processed' && outcome.transitioned && isResendConfigured()) {
+              try {
+                const rendered = renderTransactionalOrderEmail({
+                  templateId: 'payment_confirmation',
+                  templates: outcome.templates,
+                  settings: outcome.settings,
+                  products: outcome.products,
+                  order: outcome.order,
+                  baseUrl: getAppBaseUrl(req),
+                });
+                if (rendered.enabled) {
+                  void sendEmailViaResend({
+                    to: outcome.order.email,
+                    subject: rendered.subject,
+                    html: rendered.html,
+                    text: rendered.text,
+                    storeName: outcome.settings.storeName,
+                    replyTo: outcome.settings.storeEmail,
+                  });
+                }
+              } catch {
+                // Non-blocking receipt email
+              }
+            }
+          }
+        }
+
+        res.json({ received: true });
+      } catch {
+        res.status(400).json({ error: 'Invalid Paystack webhook payload.' });
+      }
     }
   );
 
@@ -419,11 +607,16 @@ async function startServer(): Promise<void> {
   );
 
   const standardJson = express.json({ limit: '256kb' });
-  const adminMediaJson = express.json({ limit: '5mb' });
+  const adminMediaJson = express.json({ limit: '8mb' });
+  const imageSearchJson = express.json({ limit: '6mb' });
   app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path === '/api/search/image') {
+      imageSearchJson(req, res, next);
+      return;
+    }
     if (
       (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') &&
-      /^\/api\/admin\/(products|collections|brands|blog|pages|exit-popup|email-templates)(\/|$)/.test(
+      /^\/api\/admin\/(products|collections|lookbooks|brands|blog|pages|exit-popup|email-templates|media)(\/|$)/.test(
         req.path
       ) &&
       req.headers.authorization?.startsWith('Bearer ')
@@ -462,6 +655,20 @@ async function startServer(): Promise<void> {
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please slow down and try again.' },
+  });
+  const imageSearchLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many visual searches. Please wait a few minutes and try again.' },
+  });
+  const supportLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many support messages submitted. Please try again shortly.' },
   });
   const analyticsLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
@@ -504,10 +711,92 @@ async function startServer(): Promise<void> {
     'Marketing Manager',
   ]);
 
-  // ==================== PUBLIC HEALTH & BOOTSTRAP ====================
+  const requireMediaRole = createRequireAdminRole(lookupAdminSubject, [
+    'Admin',
+    'Manager',
+    'Inventory Manager',
+    'Marketing Manager',
+  ]);
+
+  // ==================== PUBLIC HEALTH, SEO & BOOTSTRAP ====================
+
+  const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
+  app.use(
+    '/uploads',
+    (_req: Request, res: Response, next: express.NextFunction) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      next();
+    },
+    express.static(uploadsDir, { index: false, dotfiles: 'ignore', fallthrough: true })
+  );
 
   app.get('/favicon.ico', (_req: Request, res: Response) => {
     res.status(204).end();
+  });
+
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    let sitemapLine = '';
+    try {
+      const base = getAppBaseUrl(req);
+      sitemapLine = `\nSitemap: ${base}/sitemap.xml`;
+    } catch {
+      sitemapLine = '';
+    }
+    res.type('text/plain').send(
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /account\nDisallow: /checkout\nDisallow: /api/${sitemapLine}\n`
+    );
+  });
+
+  app.get('/sitemap.xml', async (req: Request, res: Response) => {
+    try {
+      const state = await loadStoreState();
+      const base = getAppBaseUrl(req).replace(/\/+$/, '');
+      const escapeXml = (s: string) =>
+        s
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&apos;');
+
+      const urls = new Set<string>([
+        `${base}/`,
+        `${base}/shop`,
+        `${base}/collections`,
+        `${base}/blog`,
+      ]);
+      for (const p of state.products) {
+        if (p.status !== 'Draft' && p.status !== 'Archived') {
+          urls.add(`${base}/product/${encodeURIComponent(p.id)}`);
+        }
+      }
+      for (const c of state.collections) {
+        if (c.status !== 'Hidden' && c.slug) {
+          urls.add(`${base}/collections/${encodeURIComponent(c.slug)}`);
+        }
+      }
+      for (const post of state.blogPosts) {
+        if (post.status === 'Published' && post.slug) {
+          urls.add(`${base}/blog/${encodeURIComponent(post.slug)}`);
+        }
+      }
+      for (const page of state.storePages) {
+        if (page.status === 'Published' && page.slug) {
+          urls.add(`${base}/pages/${encodeURIComponent(page.slug)}`);
+        }
+      }
+
+      const xml =
+        `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+        Array.from(urls)
+          .map((u) => `  <url><loc>${escapeXml(u)}</loc></url>`)
+          .join('\n') +
+        `\n</urlset>\n`;
+      res.type('application/xml').send(xml);
+    } catch {
+      res.status(500).type('text/plain').send('Unable to generate sitemap.');
+    }
   });
 
   app.get('/api/health', async (_req: Request, res: Response) => {
@@ -528,10 +817,14 @@ async function startServer(): Promise<void> {
       res.json({
         dbEngine: activeEngine,
         resendConfigured: isResendConfigured(),
+        geminiConfigured: isGeminiConfigured(),
         stripeConfigured: isStripeConfigured(),
         stripeMode: getStripeMode(),
+        paystackConfigured: isPaystackConfigured(),
+        paystackMode: getPaystackMode(),
         products: state.products,
         collections: state.collections,
+        lookbooks: state.lookbooks ?? [],
         categories: state.categories,
         featuredBrands: state.featuredBrands,
         blogPosts: state.blogPosts,
@@ -828,6 +1121,7 @@ async function startServer(): Promise<void> {
       courierId?: string;
       paymentMethod?: string;
       promoCode?: string;
+      lookbookIds?: string[];
       notes?: string;
       items?: Array<{
         productId: string;
@@ -844,7 +1138,10 @@ async function startServer(): Promise<void> {
     const city = String(body.city ?? '').trim().slice(0, 100);
     const postalCode = String(body.postalCode ?? '').trim().toUpperCase().slice(0, 24);
     const paymentMethod =
-      body.paymentMethod === 'card' || body.paymentMethod === 'paypal' || body.paymentMethod === 'bank'
+      body.paymentMethod === 'card' ||
+      body.paymentMethod === 'paypal' ||
+      body.paymentMethod === 'bank' ||
+      body.paymentMethod === 'paystack'
         ? body.paymentMethod
         : null;
     const requestedItems = Array.isArray(body.items) ? body.items : [];
@@ -961,6 +1258,32 @@ async function startServer(): Promise<void> {
           }
         }
 
+        // Server-side lookbook bundle discount verification (never trusts client amounts)
+        const cartProductIds = new Set(lineItems.map((i) => i.productId));
+        let bundleDiscount = 0;
+        const requestedLookbookIds = Array.isArray(body.lookbookIds)
+          ? Array.from(new Set(body.lookbookIds.map((v) => String(v).trim()).filter(Boolean)))
+          : [];
+        const lookbooksToCheck = (state.lookbooks ?? []).filter(
+          (lb) =>
+            lb.status === 'Active' &&
+            lb.bundleDiscountPercent > 0 &&
+            lb.productIds.length > 0 &&
+            (requestedLookbookIds.length === 0 || requestedLookbookIds.includes(lb.id))
+        );
+        for (const lb of lookbooksToCheck) {
+          if (lb.productIds.every((pid) => cartProductIds.has(pid))) {
+            const lookSum = lb.productIds.reduce((sum, pid) => {
+              const li = lineItems.find((item) => item.productId === pid);
+              return sum + (li ? li.unitPrice : 0);
+            }, 0);
+            const pct = Math.min(50, Math.max(0, Number(lb.bundleDiscountPercent) || 0));
+            const candidate = Number((lookSum * (pct / 100)).toFixed(2));
+            if (candidate > bundleDiscount) bundleDiscount = candidate;
+          }
+        }
+        discount = Math.min(subtotal, Math.max(discount, bundleDiscount));
+
         const afterDiscount = Math.max(0, subtotal - discount);
         const activeCouriers = state.couriers.filter((c) => c.active);
         const courier =
@@ -978,7 +1301,38 @@ async function startServer(): Promise<void> {
             ? 0
             : Math.max(0, Number(state.settings.standardShippingFee) || 0);
 
+        // Enforce enabled payment methods from store settings
+        if (paymentMethod === 'card' && state.settings.allowCardPayments === false) {
+          throw new Error('Card payments are currently disabled. Choose another payment method.');
+        }
+        if (paymentMethod === 'paystack' && state.settings.allowPaystack === false) {
+          throw new Error('Paystack checkout is currently disabled. Choose another payment method.');
+        }
+        if (paymentMethod === 'paypal' && state.settings.allowPayPal === false) {
+          throw new Error('PayPal checkout is currently disabled. Choose another payment method.');
+        }
+        if (paymentMethod === 'bank' && state.settings.allowBankTransfer === false) {
+          throw new Error('Bank transfer is currently disabled. Choose another payment method.');
+        }
+
         const total = Number((afterDiscount + shipping).toFixed(2));
+        const lockedCurrency = state.settings.currency || 'GBP';
+        const expectedMinorAmount = orderTotalToStripeMinorUnits(
+          total,
+          lockedCurrency,
+          state.settings.exchangeRates
+        );
+        const holdMinutes = Math.min(
+          1440,
+          Math.max(10, Number(state.settings.unpaidOrderHoldMinutes) || 45)
+        );
+        const hostedCardFlow =
+          (paymentMethod === 'card' && isStripeConfigured()) ||
+          (paymentMethod === 'paystack' && isPaystackConfigured());
+        const createdAtIso = new Date().toISOString();
+        const expiresAtIso = hostedCardFlow
+          ? new Date(Date.now() + holdMinutes * 60_000).toISOString()
+          : undefined;
         const courierCode = courier?.code || 'OVX';
         const trackingNumber = `${courierCode}-${crypto.randomInt(10000000, 99999999)}`;
         const orderNumber = `OV-${crypto.randomInt(10000000, 99999999)}`;
@@ -997,12 +1351,19 @@ async function startServer(): Promise<void> {
             ? `${courier.name} — ${courier.serviceLevel} (${courier.etaText})`
             : 'Standard Delivery',
           paymentLabel:
-            paymentMethod === 'paypal'
-              ? 'PayPal Checkout'
-              : paymentMethod === 'bank'
-                ? 'Bank Transfer'
-                : 'Card Payment',
+            paymentMethod === 'paystack'
+              ? 'Paystack (Card / Bank / Transfer)'
+              : paymentMethod === 'paypal'
+                ? 'PayPal Checkout'
+                : paymentMethod === 'bank'
+                  ? 'Bank Transfer'
+                  : 'Card Payment',
+          paymentMethod,
           paymentStatus: 'Unpaid',
+          currency: lockedCurrency,
+          expectedMinorAmount,
+          createdAtIso,
+          expiresAtIso,
           subtotal: Number(subtotal.toFixed(2)),
           discount: Number(discount.toFixed(2)),
           shipping: Number(shipping.toFixed(2)),
@@ -1076,20 +1437,11 @@ async function startServer(): Promise<void> {
 
         return {
           order,
+          deferEmail: hostedCardFlow,
           settings: state.settings,
           templates: state.emailTemplates,
           products: state.products,
         };
-      });
-
-      const baseUrl = getAppBaseUrl(req);
-      const rendered = renderTransactionalOrderEmail({
-        templateId: 'order_confirmation',
-        templates: result.templates,
-        settings: result.settings,
-        products: result.products,
-        order: result.order,
-        baseUrl,
       });
 
       let emailDelivery: {
@@ -1099,15 +1451,28 @@ async function startServer(): Promise<void> {
         error?: string;
       } = { sent: false, provider: isResendConfigured() ? 'resend' : 'unconfigured' };
 
-      if (rendered.enabled) {
-        emailDelivery = await sendEmailViaResend({
-          to: result.order.email,
-          subject: rendered.subject,
-          html: rendered.html,
-          text: rendered.text,
-          storeName: result.settings.storeName,
-          replyTo: result.settings.storeEmail,
+      // For Stripe card checkout, defer order_confirmation until Stripe confirms payment
+      if (!result.deferEmail) {
+        const baseUrl = getAppBaseUrl(req);
+        const rendered = renderTransactionalOrderEmail({
+          templateId: 'order_confirmation',
+          templates: result.templates,
+          settings: result.settings,
+          products: result.products,
+          order: result.order,
+          baseUrl,
         });
+
+        if (rendered.enabled) {
+          emailDelivery = await sendEmailViaResend({
+            to: result.order.email,
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+            storeName: result.settings.storeName,
+            replyTo: result.settings.storeEmail,
+          });
+        }
       }
 
       res.status(201).json({
@@ -1152,12 +1517,28 @@ async function startServer(): Promise<void> {
         res.status(409).json({ error: 'This order is already paid.' });
         return;
       }
+      if (order.status === 'Cancelled' || order.stockReleased) {
+        res.status(409).json({ error: 'This order hold has expired. Please place a new order.' });
+        return;
+      }
 
+      const lockedCurrency = order.currency ?? state.settings.currency;
       const session = await createStripeCheckoutSession({
         order,
-        currency: state.settings.currency,
+        currency: lockedCurrency,
+        expectedMinorAmount: order.expectedMinorAmount,
+        rates: state.settings.exchangeRates,
         storeName: state.settings.storeName,
         baseUrl: getAppBaseUrl(req),
+      });
+
+      await mutateStoreState((mutable) => {
+        const target = mutable.orders.find(
+          (o) => o.orderNumber.toLowerCase() === order.orderNumber.toLowerCase()
+        );
+        if (target) {
+          target.paymentSessionId = session.id;
+        }
       });
 
       res.json({
@@ -1199,13 +1580,29 @@ async function startServer(): Promise<void> {
       const result = await mutateStoreState((state) => {
         const order = state.orders.find((o) => o.orderNumber.toLowerCase() === orderNumber.toLowerCase());
         if (!order) return null;
-        const expectedAmount = orderTotalToStripeMinorUnits(order.total, state.settings.currency);
+        const lockedCurrency = order.currency ?? state.settings.currency;
+        if (
+          session.currency &&
+          session.currency.toLowerCase() !== lockedCurrency.toLowerCase()
+        ) {
+          throw new Error('AMOUNT_MISMATCH');
+        }
+        const expectedAmount =
+          typeof order.expectedMinorAmount === 'number' && order.expectedMinorAmount > 0
+            ? order.expectedMinorAmount
+            : orderTotalToStripeMinorUnits(
+                order.total,
+                lockedCurrency,
+                state.settings.exchangeRates
+              );
         if (typeof session.amount_total !== 'number' || session.amount_total !== expectedAmount) {
           throw new Error('AMOUNT_MISMATCH');
         }
         const transitioned = order.paymentStatus !== 'Paid';
         if (transitioned) {
           order.paymentStatus = 'Paid';
+          order.expiresAtIso = undefined;
+          order.paymentSessionId = session.id;
           if (order.status === 'Pending payment') {
             order.status = 'Paid';
           }
@@ -1287,27 +1684,226 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // ==================== PAYSTACK CHECKOUT (TEST / LIVE MODE) ====================
+
+  app.post('/api/payments/paystack/initialize', orderLimiter, async (req: Request, res: Response) => {
+    if (!isPaystackConfigured()) {
+      res.status(503).json({
+        error: 'Paystack is not configured yet. Add PAYSTACK_SECRET_KEY in Settings -> Secrets.',
+      });
+      return;
+    }
+    const orderNumber = String(req.body?.orderNumber ?? '').trim();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!orderNumber || !email) {
+      res.status(400).json({ error: 'Order number and email are required.' });
+      return;
+    }
+
+    try {
+      const state = await loadStoreState();
+      const order = state.orders.find(
+        (o) =>
+          o.orderNumber.toLowerCase() === orderNumber.toLowerCase() &&
+          o.email.toLowerCase() === email
+      );
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (order.paymentStatus === 'Paid') {
+        res.status(409).json({ error: 'This order is already paid.' });
+        return;
+      }
+      if (order.status === 'Cancelled' || order.stockReleased) {
+        res.status(409).json({ error: 'This order hold has expired. Please place a new order.' });
+        return;
+      }
+
+      const lockedCurrency = order.currency ?? state.settings.currency;
+      const expectedMinorAmount =
+        typeof order.expectedMinorAmount === 'number' && order.expectedMinorAmount > 0
+          ? order.expectedMinorAmount
+          : orderTotalToPaystackMinorUnits(
+              order.total,
+              lockedCurrency,
+              state.settings.exchangeRates
+            );
+
+      const initialized = await initializePaystackTransaction({
+        order,
+        currency: lockedCurrency,
+        expectedMinorAmount,
+        baseUrl: getAppBaseUrl(req),
+      });
+
+      await mutateStoreState((mutable) => {
+        const target = mutable.orders.find(
+          (o) => o.orderNumber.toLowerCase() === order.orderNumber.toLowerCase()
+        );
+        if (target) {
+          target.paymentSessionId = initialized.reference;
+        }
+      });
+
+      res.json({
+        ...initialized,
+        mode: getPaystackMode(),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to initialize Paystack checkout.',
+      });
+    }
+  });
+
+  app.post('/api/payments/paystack/confirm', publicLookupLimiter, async (req: Request, res: Response) => {
+    if (!isPaystackConfigured()) {
+      res.status(503).json({ error: 'Paystack is not configured.' });
+      return;
+    }
+    const reference = String(req.body?.reference ?? '').trim();
+    const orderNumber = String(req.body?.orderNumber ?? '').trim();
+    if (!reference || reference.length > 160 || !orderNumber) {
+      res.status(400).json({ error: 'Valid Paystack reference and orderNumber are required.' });
+      return;
+    }
+
+    try {
+      const tx = await verifyPaystackTransaction(reference);
+      const metaOrder = String(tx.metadata?.orderNumber ?? '').trim();
+      if (metaOrder && metaOrder.toLowerCase() !== orderNumber.toLowerCase()) {
+        recordSecurityEvent('paystack_confirm_order_mismatch', req, { orderNumber, metaOrder });
+        res.status(403).json({ error: 'Payment reference does not match this order.' });
+        return;
+      }
+      if (tx.status !== 'success') {
+        res.status(402).json({ error: 'Payment has not completed yet.', paymentStatus: tx.status });
+        return;
+      }
+
+      const result = await mutateStoreState((state) => {
+        const order = state.orders.find((o) => o.orderNumber.toLowerCase() === orderNumber.toLowerCase());
+        if (!order) return null;
+        const lockedCurrency = order.currency ?? state.settings.currency;
+        if (tx.currency && tx.currency.toUpperCase() !== lockedCurrency.toUpperCase()) {
+          throw new Error('AMOUNT_MISMATCH');
+        }
+        const expectedAmount =
+          typeof order.expectedMinorAmount === 'number' && order.expectedMinorAmount > 0
+            ? order.expectedMinorAmount
+            : orderTotalToPaystackMinorUnits(
+                order.total,
+                lockedCurrency,
+                state.settings.exchangeRates
+              );
+        if (typeof tx.amount !== 'number' || Math.round(tx.amount) !== Math.round(expectedAmount)) {
+          throw new Error('AMOUNT_MISMATCH');
+        }
+        const transitioned = order.paymentStatus !== 'Paid';
+        if (transitioned) {
+          order.paymentStatus = 'Paid';
+          order.expiresAtIso = undefined;
+          order.paymentSessionId = tx.reference;
+          if (order.status === 'Pending payment') {
+            order.status = 'Paid';
+          }
+          order.trackingEvents = [
+            {
+              label: `Payment verified via Paystack (${getPaystackMode() === 'live' ? 'Live' : 'Test'} mode)`,
+              timestamp: nowLabel(),
+              location: 'Paystack',
+            },
+            ...(order.trackingEvents ?? []),
+          ];
+          appendActivity(state, `Paystack confirmed payment for #${order.orderNumber}`, 'order', 'Paystack Checkout');
+        }
+        return {
+          order,
+          transitioned,
+          settings: state.settings,
+          templates: state.emailTemplates,
+          products: state.products,
+        };
+      });
+
+      if (!result) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const resendReady = isResendConfigured();
+      let emailDelivery: {
+        sent: boolean;
+        provider: 'resend' | 'unconfigured';
+        error?: string;
+      } = { sent: false, provider: resendReady ? 'resend' : 'unconfigured' };
+
+      if (result.transitioned && resendReady) {
+        try {
+          const rendered = renderTransactionalOrderEmail({
+            templateId: 'payment_confirmation',
+            templates: result.templates,
+            settings: result.settings,
+            products: result.products,
+            order: result.order,
+            baseUrl: getAppBaseUrl(req),
+          });
+          if (rendered.enabled) {
+            const sentResult = await sendEmailViaResend({
+              to: result.order.email,
+              subject: rendered.subject,
+              html: rendered.html,
+              text: rendered.text,
+              storeName: result.settings.storeName,
+              replyTo: result.settings.storeEmail,
+            });
+            emailDelivery = {
+              sent: sentResult.sent,
+              provider: sentResult.provider,
+              error: sentResult.error,
+            };
+          }
+        } catch {
+          // Non-blocking email
+        }
+      }
+
+      res.json({
+        verified: true,
+        order: result.order,
+        mode: getPaystackMode(),
+        emailDelivery,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'AMOUNT_MISMATCH') {
+        recordSecurityEvent('paystack_confirm_amount_mismatch', req, { orderNumber, reference });
+        res.status(400).json({ error: 'Payment amount does not match order total.' });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to verify Paystack payment.',
+      });
+    }
+  });
+
   // ==================== CUSTOMER AUTH (EMAIL OTP PRIMARY + BACKUP PASSWORD) ====================
 
   const MAX_OTP_CHALLENGES = 5000;
-  const customerOtpChallenges = new Map<
-    string,
-    {
-      codeHash: string;
-      expiresAt: number;
-      attempts: number;
-      lastSentAt: number;
-    }
-  >();
 
-  function pruneOtpChallenges(now: number): void {
-    for (const [k, v] of customerOtpChallenges) {
-      if (v.expiresAt < now) customerOtpChallenges.delete(k);
+  function pruneOtpRecord(
+    record: Record<string, { email: string; codeHash: string; name?: string; expiresAt: number; resendAfter: number; attempts: number }>,
+    now: number
+  ): void {
+    for (const [k, v] of Object.entries(record)) {
+      if (!v || Number(v.expiresAt) < now) delete record[k];
     }
-    while (customerOtpChallenges.size >= MAX_OTP_CHALLENGES) {
-      const oldestKey = customerOtpChallenges.keys().next().value;
-      if (!oldestKey) break;
-      customerOtpChallenges.delete(oldestKey);
+    const keys = Object.keys(record);
+    if (keys.length > MAX_OTP_CHALLENGES) {
+      keys
+        .sort((a, b) => (record[a]?.expiresAt ?? 0) - (record[b]?.expiresAt ?? 0))
+        .slice(0, keys.length - MAX_OTP_CHALLENGES)
+        .forEach((k) => delete record[k]);
     }
   }
 
@@ -1320,17 +1916,16 @@ async function startServer(): Promise<void> {
     }
 
     const now = Date.now();
-    pruneOtpChallenges(now);
-    const existingChallenge = customerOtpChallenges.get(email);
-    if (existingChallenge && now - existingChallenge.lastSentAt < 45_000) {
-      const waitSec = Math.ceil((45_000 - (now - existingChallenge.lastSentAt)) / 1000);
+    const state = await loadStoreState();
+    const existingChallenge = state.otpChallenges?.[email];
+    if (existingChallenge && existingChallenge.resendAfter > now) {
+      const waitSec = Math.ceil((existingChallenge.resendAfter - now) / 1000);
       res.status(429).json({
         error: `Please wait ${waitSec}s before requesting another verification code.`,
       });
       return;
     }
 
-    const state = await loadStoreState();
     const existingAccount = state.customers.find((c) => c.email.toLowerCase() === email);
     if (existingAccount && existingAccount.status === 'Suspended') {
       res.status(403).json({ error: 'This customer account is suspended.' });
@@ -1346,11 +1941,19 @@ async function startServer(): Promise<void> {
 
     const otpCode = crypto.randomInt(100000, 1000000).toString();
     const codeHash = hashOtpCode(email, otpCode);
-    customerOtpChallenges.set(email, {
-      codeHash,
-      expiresAt: now + 10 * 60 * 1000,
-      attempts: 0,
-      lastSentAt: now,
+    await mutateStoreState((mutable) => {
+      if (!mutable.otpChallenges || typeof mutable.otpChallenges !== 'object') {
+        mutable.otpChallenges = {};
+      }
+      pruneOtpRecord(mutable.otpChallenges, now);
+      mutable.otpChallenges[email] = {
+        email,
+        codeHash,
+        name: nameInput || undefined,
+        expiresAt: now + 10 * 60 * 1000,
+        resendAfter: now + 45_000,
+        attempts: 0,
+      };
     });
 
     const recipientName =
@@ -1385,7 +1988,9 @@ async function startServer(): Promise<void> {
     });
 
     if (!sent.sent) {
-      customerOtpChallenges.delete(email);
+      await mutateStoreState((mutable) => {
+        if (mutable.otpChallenges) delete mutable.otpChallenges[email];
+      });
       res.status(502).json({
         error: sent.error || 'Unable to send verification code email right now.',
       });
@@ -1409,33 +2014,45 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const challenge = customerOtpChallenges.get(email);
-    if (!challenge || Date.now() > challenge.expiresAt) {
-      if (challenge) customerOtpChallenges.delete(email);
+    const candidateHash = hashOtpCode(email, code);
+    const verifyResult = await mutateStoreState((mutable) => {
+      if (!mutable.otpChallenges || typeof mutable.otpChallenges !== 'object') {
+        mutable.otpChallenges = {};
+      }
+      const challenge = mutable.otpChallenges[email];
+      if (!challenge || Date.now() > Number(challenge.expiresAt)) {
+        if (challenge) delete mutable.otpChallenges[email];
+        return { status: 'expired' as const };
+      }
+      if (challenge.attempts >= 5) {
+        delete mutable.otpChallenges[email];
+        return { status: 'max_attempts' as const };
+      }
+      if (!constantTimeStringEqual(candidateHash, challenge.codeHash)) {
+        challenge.attempts += 1;
+        return { status: 'invalid' as const, attempts: challenge.attempts };
+      }
+      delete mutable.otpChallenges[email];
+      return { status: 'ok' as const };
+    });
+
+    if (verifyResult.status === 'expired') {
       res.status(400).json({ error: 'Verification code expired. Please request a new code.' });
       return;
     }
-
-    if (challenge.attempts >= 5) {
-      customerOtpChallenges.delete(email);
+    if (verifyResult.status === 'max_attempts') {
       recordSecurityEvent('otp_max_attempts', req, { email: maskEmailForLog(email) });
       res.status(429).json({ error: 'Too many failed attempts. Please request a new code.' });
       return;
     }
-
-    const candidateHash = hashOtpCode(email, code);
-    if (!constantTimeStringEqual(candidateHash, challenge.codeHash)) {
-      challenge.attempts += 1;
+    if (verifyResult.status === 'invalid') {
       recordSecurityEvent('otp_invalid_code', req, {
         email: maskEmailForLog(email),
-        attempts: challenge.attempts,
+        attempts: verifyResult.attempts,
       });
       res.status(401).json({ error: 'Invalid verification code.' });
       return;
     }
-
-    // Consume OTP single-use
-    customerOtpChallenges.delete(email);
 
     try {
       let isNewCustomer = false;
@@ -1848,6 +2465,31 @@ async function startServer(): Promise<void> {
     res.json({ notifications });
   });
 
+  app.put('/api/account/saved', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
+    const rawIds = Array.isArray(req.body?.savedIds) ? req.body.savedIds : null;
+    if (!rawIds) {
+      res.status(400).json({ error: 'savedIds array is required.' });
+      return;
+    }
+    const savedIds = await mutateStoreState((state) => {
+      const cust = state.customers.find((c) => c.id === req.authUser!.sub);
+      if (!cust) throw new Error('Account not found.');
+      const validIds = new Set(state.products.map((p) => p.id));
+      const deduped: string[] = [];
+      for (const item of rawIds) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        if (validIds.has(clean) && !deduped.includes(clean)) {
+          deduped.push(clean);
+        }
+        if (deduped.length >= 200) break;
+      }
+      cust.savedIds = deduped;
+      return deduped;
+    });
+    res.json({ savedIds });
+  });
+
   // ==================== ADMIN AUTH & FIRST-RUN CLAIM ====================
 
   app.get('/api/admin/auth/status', async (_req: Request, res: Response) => {
@@ -2019,8 +2661,11 @@ async function startServer(): Promise<void> {
     res.json({
       dbEngine: activeEngine,
       resendConfigured: isResendConfigured(),
+      geminiConfigured: isGeminiConfigured(),
       stripeConfigured: isStripeConfigured(),
       stripeMode: getStripeMode(),
+      paystackConfigured: isPaystackConfigured(),
+      paystackMode: getPaystackMode(),
       orders: canSeeOrders
         ? state.orders.map((o) => ({ ...o, status: normalizeOrderStatus(o.status) }))
         : [],
@@ -2046,6 +2691,8 @@ async function startServer(): Promise<void> {
       customers: canSeeOrders ? state.customers.map(sanitizeCustomerForApi) : [],
       emailTemplates: state.emailTemplates,
       newsletterSubscribers: canSeeMarketing ? state.newsletterSubscribers : [],
+      supportInquiries: canSeeOrders ? (state.supportInquiries ?? []) : [],
+      dropWaitlist: canSeeMarketing ? (state.dropWaitlist ?? []) : [],
     });
   });
 
@@ -2057,6 +2704,7 @@ async function startServer(): Promise<void> {
     'alt', 'description', 'sizeAndFit', 'productDetails', 'composition', 'care',
     'aboutMe', 'modelNote', 'lookProductIds', 'pairProductIds', 'shippingRestriction',
     'hasVideo', 'videoUrl', 'videoStartSec', 'videoEndSec',
+    'isPreOrder', 'dropDateIso', 'dropLabel', 'earlyAccessOnly',
   ];
 
   app.post('/api/admin/products', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
@@ -2101,14 +2749,76 @@ async function startServer(): Promise<void> {
     if (safePatch.stock !== undefined) {
       safePatch.stock = Math.max(0, Math.floor(Number(safePatch.stock) || 0));
     }
-    const updated = await mutateStoreState((state) => {
+    const result = await mutateStoreState((state) => {
+      const prevProduct = state.products.find((p) => p.id === id) ?? null;
+      const prevTotalStock = prevProduct ? getTotalVariantStock(prevProduct) : 0;
       state.products = state.products.map((p) => (p.id === id ? { ...p, ...safePatch, id: p.id } : p));
+      const nextProduct = state.products.find((p) => p.id === id) ?? null;
       if (safePatch.title || safePatch.status) {
         appendActivity(state, `Updated product ${safePatch.title ?? id}`, 'product', req.authUser!.name);
       }
-      return state.products.find((p) => p.id === id) ?? null;
+
+      const pendingAlerts: RestockAlertRecord[] = [];
+      if (nextProduct) {
+        const nextTotalStock = getTotalVariantStock(nextProduct);
+        const nowIso = new Date().toISOString();
+        const alerts = state.restockAlerts ?? [];
+        for (const alert of alerts) {
+          if (alert.notified || alert.productId !== nextProduct.id) continue;
+          const totalRestocked = prevTotalStock === 0 && nextTotalStock > 0;
+          const sizeKeyMatch = alert.size
+            ? Object.entries(nextProduct.variantStock ?? {}).some(
+                ([k, qty]) =>
+                  k.endsWith(`::${alert.size}`) &&
+                  Number(qty) > 0 &&
+                  Number(prevProduct?.variantStock?.[k] ?? 0) === 0
+              )
+            : false;
+          if (totalRestocked || sizeKeyMatch) {
+            alert.notified = true;
+            alert.notifiedAtIso = nowIso;
+            pendingAlerts.push({ ...alert });
+          }
+        }
+        state.restockAlerts = alerts;
+      }
+
+      return { updated: nextProduct, pendingAlerts, settings: state.settings };
     });
-    res.json({ product: updated });
+
+    if (result.updated && result.pendingAlerts.length > 0 && isResendConfigured()) {
+      const baseUrl = (() => {
+        try {
+          return getAppBaseUrl(req);
+        } catch {
+          return '';
+        }
+      })();
+      const prod = result.updated;
+      const storeName = result.settings.storeName || 'OVAII';
+      const safeTitle = prod.title.replace(/[<>&"']/g, (c) =>
+        ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c] ?? c)
+      );
+      const productUrl = baseUrl ? `${baseUrl}/product/${encodeURIComponent(prod.id)}` : '';
+      void Promise.allSettled(
+        result.pendingAlerts.slice(0, 40).map((alert) => {
+          const sizeNote = alert.size ? ` (Size: ${alert.size})` : '';
+          const safeSizeNote = sizeNote.replace(/[<>&"']/g, (c) =>
+            ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c] ?? c)
+          );
+          return sendEmailViaResend({
+            to: alert.email,
+            subject: `Back in stock: ${prod.title}${sizeNote}`,
+            text: `${prod.title}${sizeNote} is back in stock at ${storeName}.${productUrl ? ` Shop now: ${productUrl}` : ''}`,
+            html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:32px 24px;color:#111"><p style="font-size:11px;font-weight:700;letter-spacing:0.16em;text-transform:uppercase;color:#666;margin:0 0 12px">Back in stock</p><h1 style="font-size:22px;font-weight:700;margin:0 0 12px">${safeTitle}${safeSizeNote}</h1><p style="font-size:14px;line-height:1.6;color:#444;margin:0 0 20px">Good news — the piece you saved at ${storeName} is available again. Quantities are limited.</p>${productUrl ? `<a href="${productUrl}" style="display:inline-block;background:#111;color:#fff;text-decoration:none;font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;padding:12px 22px">Shop now</a>` : ''}</div>`,
+            storeName,
+            replyTo: result.settings.storeEmail,
+          });
+        })
+      );
+    }
+
+    res.json({ product: result.updated });
   });
 
   app.delete('/api/admin/products/:id', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
@@ -2764,10 +3474,114 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/admin/broadcasts', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {
-    const bc = req.body as EmailBroadcast;
+    const raw = (req.body ?? {}) as Partial<EmailBroadcast>;
+    const subject = String(raw.subject ?? '').trim().slice(0, 140);
+    const bodyText = String(raw.body ?? '').trim().slice(0, 4000);
+    const audience: EmailBroadcast['audience'] =
+      raw.audience === 'VIP Customers' || raw.audience === 'Abandoned Carts'
+        ? raw.audience
+        : 'All Subscribers';
+
+    if (!subject) {
+      res.status(400).json({ error: 'Broadcast subject is required.' });
+      return;
+    }
+
+    const loaded = await loadStoreState();
+    const recipientsSet = new Set<string>();
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+    if (audience === 'All Subscribers') {
+      for (const sub of loaded.newsletterSubscribers) {
+        if (sub.status === 'Active' && emailRe.test(sub.email)) {
+          recipientsSet.add(sub.email.trim().toLowerCase());
+        }
+      }
+      for (const c of loaded.customers) {
+        if (c.status === 'Active' && c.marketingOptIn !== false && emailRe.test(c.email)) {
+          recipientsSet.add(c.email.trim().toLowerCase());
+        }
+      }
+    } else if (audience === 'VIP Customers') {
+      for (const c of loaded.customers) {
+        if (c.tier === 'VIP' && c.status === 'Active' && emailRe.test(c.email)) {
+          recipientsSet.add(c.email.trim().toLowerCase());
+        }
+      }
+    } else if (audience === 'Abandoned Carts') {
+      for (const ac of loaded.abandonedCarts) {
+        if (emailRe.test(ac.email)) {
+          recipientsSet.add(ac.email.trim().toLowerCase());
+        }
+      }
+    }
+
+    const recipientList = Array.from(recipientsSet).slice(0, 50);
+    const resendReady = isResendConfigured();
+    let sentCount = 0;
+    let failedCount = 0;
+
+    if (resendReady && recipientList.length > 0) {
+      const storeName = loaded.settings.storeName || 'OVAII';
+      const esc = (s: string) =>
+        s.replace(/[<>&"']/g, (c) =>
+          ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c] ?? c)
+        );
+      const baseUrl = (() => {
+        try {
+          return getAppBaseUrl(req);
+        } catch {
+          return '';
+        }
+      })();
+      const messageBody =
+        bodyText ||
+        `Discover the latest arrivals and seasonal edits now live at ${storeName}.`;
+      const htmlBody = messageBody
+        .split(/\n{2,}/)
+        .map((p) => `<p style="font-size:14px;line-height:1.65;color:#333;margin:0 0 14px">${esc(p).replace(/\n/g, '<br/>')}</p>`)
+        .join('');
+      const html = `<div style="font-family:Inter,Arial,sans-serif;max-width:580px;margin:0 auto;padding:32px 24px;color:#111"><p style="font-size:11px;font-weight:700;letter-spacing:0.16em;text-transform:uppercase;color:#666;margin:0 0 10px">${esc(storeName)}</p><h1 style="font-size:22px;font-weight:700;margin:0 0 18px">${esc(subject)}</h1>${htmlBody}${baseUrl ? `<div style="margin-top:24px"><a href="${baseUrl}" style="display:inline-block;background:#111;color:#fff;text-decoration:none;font-size:12px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;padding:12px 22px">Visit store</a></div>` : ''}</div>`;
+
+      const settled = await Promise.allSettled(
+        recipientList.map((to) =>
+          sendEmailViaResend({
+            to,
+            subject,
+            text: `${subject}\n\n${messageBody}${baseUrl ? `\n\n${baseUrl}` : ''}`,
+            html,
+            storeName,
+            replyTo: loaded.settings.storeEmail,
+          })
+        )
+      );
+      for (const r of settled) {
+        if (r.status === 'fulfilled' && r.value.sent) sentCount += 1;
+        else failedCount += 1;
+      }
+    }
+
+    const bc: EmailBroadcast = {
+      id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `bc-${Date.now()}`,
+      subject,
+      body: bodyText || undefined,
+      audience,
+      sentAt: nowLabel(),
+      recipients: recipientList.length,
+      sentCount,
+      failedCount,
+      deliveryProvider: resendReady ? 'resend' : 'unconfigured',
+      openRate: resendReady ? `${sentCount}/${recipientList.length} sent` : 'Draft (no email key)',
+    };
+
     const state = await mutateStoreState((s) => {
       s.broadcasts = [bc, ...s.broadcasts];
-      appendActivity(s, `Sent email broadcast "${bc.subject}"`, 'marketing', req.authUser!.name);
+      appendActivity(
+        s,
+        `Broadcast "${bc.subject}" (${resendReady ? `${sentCount} sent` : 'recorded'})`,
+        'marketing',
+        req.authUser!.name
+      );
       return s;
     });
     res.status(201).json({ broadcast: bc, broadcasts: state.broadcasts });
@@ -2917,10 +3731,12 @@ async function startServer(): Promise<void> {
   // Store Settings & Email Templates
   const SETTINGS_FIELDS: ReadonlyArray<keyof StoreSettings> = [
     'storeName', 'storeEmail', 'storePhone', 'storeAddress', 'storeActive',
-    'currency', 'taxRatePercent', 'taxIncludedInPrices', 'promoBannerText',
+    'currency', 'exchangeRates', 'unpaidOrderHoldMinutes', 'bankTransferInstructions',
+    'abandonedCartAutoEmailEnabled', 'abandonedCartDelayHours',
+    'taxRatePercent', 'taxIncludedInPrices', 'promoBannerText',
     'promoCode', 'promoDiscountPercent', 'freeDeliveryThreshold',
     'standardShippingFee', 'expressShippingFee', 'shippingZones',
-    'paymentProvider', 'allowCardPayments', 'allowPayPal', 'allowBankTransfer',
+    'paymentProvider', 'allowCardPayments', 'allowPaystack', 'allowPayPal', 'allowBankTransfer',
     'requireAccountCheckout', 'requirePhoneCheckout', 'twoFactorEnabled',
     'sessionTimeoutHours', 'storefrontAnnouncementEnabled',
     'socialInstagram', 'socialTiktok', 'socialFacebook', 'metaPixelId',
@@ -2928,7 +3744,10 @@ async function startServer(): Promise<void> {
     'notifyCustomerOnShip', 'featuredColumns', 'featuredProductCount',
     'recommendedColumns', 'recommendedProductCount', 'minProductPhotos',
     'videoAutoplay', 'videoMaxDurationSec', 'enableFitPairing',
-    'fitPairingCount', 'hideHeaderInAdmin', 'hideFooterInAdmin',
+    'fitPairingCount', 'enableQuickView', 'enableImageSearch',
+    'autoDetectCurrency', 'enableSupportWidget', 'supportWidgetLabel',
+    'enablePwaBanner', 'pwaPromptHeadline', 'pwaPromptSubtext',
+    'lookbookDefaultDiscountPercent', 'hideHeaderInAdmin', 'hideFooterInAdmin',
     'hideHeaderInAccount', 'hideFooterInAccount', 'stickyMobileAccountHeader',
     'pageWidths',
   ];
@@ -2953,10 +3772,37 @@ async function startServer(): Promise<void> {
     if (patch.freeDeliveryThreshold !== undefined) {
       patch.freeDeliveryThreshold = Math.max(0, Number(patch.freeDeliveryThreshold) || 0);
     }
+    if (patch.unpaidOrderHoldMinutes !== undefined) {
+      patch.unpaidOrderHoldMinutes = Math.min(
+        1440,
+        Math.max(10, Math.round(Number(patch.unpaidOrderHoldMinutes) || 45))
+      );
+    }
+    if (patch.abandonedCartDelayHours !== undefined) {
+      patch.abandonedCartDelayHours = Math.min(
+        168,
+        Math.max(0.25, Number(patch.abandonedCartDelayHours) || 2)
+      );
+    }
+    if (patch.bankTransferInstructions !== undefined) {
+      patch.bankTransferInstructions = String(patch.bankTransferInstructions ?? '').slice(0, 1000);
+    }
     const updated = await mutateStoreState((state) => {
+      const prevRates = state.settings.exchangeRates ?? { GBP: 0.79, NGN: 1600 };
+      const rawRates = patch.exchangeRates;
+      const nextGbp =
+        rawRates && Number.isFinite(Number(rawRates.GBP)) && Number(rawRates.GBP) > 0
+          ? Number(rawRates.GBP)
+          : prevRates.GBP;
+      const nextNgn =
+        rawRates && Number.isFinite(Number(rawRates.NGN)) && Number(rawRates.NGN) > 0
+          ? Number(rawRates.NGN)
+          : prevRates.NGN;
+
       state.settings = {
         ...state.settings,
         ...patch,
+        exchangeRates: { GBP: nextGbp, NGN: nextNgn },
         pageWidths: {
           ...state.settings.pageWidths,
           ...(patch.pageWidths ?? {}),
@@ -3129,6 +3975,799 @@ async function startServer(): Promise<void> {
     res.json({ ok: true, ...result });
   });
 
+  // ==================== ABANDONED CARTS & MEDIA UPLOADS ====================
+
+  app.post('/api/abandoned-carts/capture', publicLookupLimiter, async (req: Request, res: Response) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+    const customerName = String(req.body?.customerName ?? '').trim().slice(0, 100);
+    const itemsSummary = String(req.body?.itemsSummary ?? '').trim().slice(0, 240);
+    const rawVal = Number(req.body?.value ?? 0);
+    const value = Number.isFinite(rawVal) && rawVal >= 0 ? Number(rawVal.toFixed(2)) : 0;
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !itemsSummary) {
+      res.status(400).json({ error: 'Valid email and cart summary are required.' });
+      return;
+    }
+
+    await mutateStoreState((state) => {
+      const existing = state.abandonedCarts.find((c) => c.email.toLowerCase() === email);
+      if (existing) {
+        existing.customerName = customerName || existing.customerName;
+        existing.itemsSummary = itemsSummary;
+        existing.value = value;
+        existing.leftAt = nowLabel();
+        existing.leftAtIso = new Date().toISOString();
+      } else {
+        state.abandonedCarts = [
+          {
+            id: `ac-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            customerName: customerName || email.split('@')[0] || 'Shopper',
+            email,
+            itemsSummary,
+            value,
+            leftAt: nowLabel(),
+            leftAtIso: new Date().toISOString(),
+            reminded: false,
+          },
+          ...state.abandonedCarts,
+        ].slice(0, 200);
+      }
+    });
+    res.json({ ok: true });
+  });
+
+  // Public rate-limited restock alert subscription
+  app.post('/api/restock-alerts', publicLookupLimiter, async (req: Request, res: Response) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+    const productId = String(req.body?.productId ?? '').trim().slice(0, 120);
+    const size = typeof req.body?.size === 'string' ? req.body.size.trim().slice(0, 40) : undefined;
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !productId) {
+      res.status(400).json({ error: 'Valid email and productId are required.' });
+      return;
+    }
+
+    try {
+      const outcome = await mutateStoreState((state) => {
+        const product = state.products.find((p) => p.id === productId);
+        if (!product) {
+          throw new Error('PRODUCT_NOT_FOUND');
+        }
+        const alerts = state.restockAlerts ?? [];
+        const duplicate = alerts.some(
+          (a) =>
+            !a.notified &&
+            a.productId === productId &&
+            a.email.toLowerCase() === email &&
+            (a.size ?? '') === (size ?? '')
+        );
+        if (duplicate) {
+          return { alreadySubscribed: true };
+        }
+        alerts.unshift({
+          id: `rs-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          productId: product.id,
+          productTitle: product.title,
+          size: size || undefined,
+          email,
+          createdAtIso: new Date().toISOString(),
+          notified: false,
+        });
+        state.restockAlerts = alerts.slice(0, 500);
+        return { alreadySubscribed: false };
+      });
+      res.status(201).json({ ok: true, alreadySubscribed: outcome.alreadySubscribed });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'PRODUCT_NOT_FOUND') {
+        res.status(404).json({ error: 'Product not found.' });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to save restock alert right now.' });
+    }
+  });
+
+  app.post('/api/admin/abandoned-carts/remind', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.body?.id ?? '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Cart ID is required.' });
+      return;
+    }
+
+    const state = await loadStoreState();
+    const cart = state.abandonedCarts.find((c) => c.id === id);
+    if (!cart) {
+      res.status(404).json({ error: 'Abandoned cart not found.' });
+      return;
+    }
+
+    let emailDelivery: {
+      sent: boolean;
+      provider: 'resend' | 'unconfigured';
+      messageId?: string;
+      error?: string;
+    } = { sent: false, provider: isResendConfigured() ? 'resend' : 'unconfigured' };
+
+    if (isResendConfigured()) {
+      const rendered = renderTransactionalOrderEmail({
+        templateId: 'abandoned_cart',
+        templates: state.emailTemplates,
+        settings: state.settings,
+        products: state.products,
+        customerName: cart.customerName,
+        customerEmail: cart.email,
+        baseUrl: getAppBaseUrl(req),
+      });
+      if (rendered.enabled) {
+        emailDelivery = await sendEmailViaResend({
+          to: cart.email,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          storeName: state.settings.storeName,
+          replyTo: state.settings.storeEmail,
+        });
+      }
+    }
+
+    const updatedCart = await mutateStoreState((mutable) => {
+      const target = mutable.abandonedCarts.find((c) => c.id === id);
+      if (target) {
+        target.reminded = emailDelivery.sent || target.reminded;
+        if (emailDelivery.sent) {
+          target.remindedAtIso = new Date().toISOString();
+          appendActivity(
+            mutable,
+            `Sent abandoned cart reminder to ${target.email}`,
+            'marketing',
+            req.authUser!.name
+          );
+        }
+      }
+      return target ?? cart;
+    });
+
+    res.json({ ok: true, cart: updatedCart, emailDelivery });
+  });
+
+  function hasValidMediaSignature(buf: Buffer, mimeType: string): boolean {
+    if (buf.length < 12) return false;
+    if (mimeType === 'image/jpeg') {
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (mimeType === 'image/png') {
+      return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+    }
+    if (mimeType === 'image/gif') {
+      return buf.subarray(0, 4).toString('ascii') === 'GIF8';
+    }
+    if (mimeType === 'image/webp') {
+      return (
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    if (mimeType === 'video/mp4' || mimeType === 'video/quicktime') {
+      return buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    }
+    if (mimeType === 'video/webm') {
+      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    }
+    return false;
+  }
+
+  const MIME_TO_EXT: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+  };
+
+  app.post('/api/admin/media/upload', requireMediaRole, async (req: AuthenticatedRequest, res: Response) => {
+    const dataUrl = String(req.body?.dataUrl ?? '').trim();
+    const rawFolder = String(req.body?.folder ?? 'products').trim().toLowerCase();
+    const folder = /^[a-z0-9_-]{1,32}$/.test(rawFolder) ? rawFolder : 'products';
+
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp|gif)|video\/(?:mp4|webm|quicktime));base64,([A-Za-z0-9+/=\s]+)$/.exec(
+      dataUrl
+    );
+    if (!match) {
+      res.status(400).json({
+        error: 'Unsupported media format. Upload JPG, PNG, WEBP, GIF, MP4, WEBM, or MOV files only (no SVG).',
+      });
+      return;
+    }
+
+    const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+    const ext = MIME_TO_EXT[mimeType];
+    if (!ext) {
+      res.status(400).json({ error: 'Unsupported media MIME type.' });
+      return;
+    }
+
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    const maxBytes = 4 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > maxBytes) {
+      res.status(400).json({ error: 'Media file must be between 1 byte and 4 MB.' });
+      return;
+    }
+    if (!hasValidMediaSignature(buffer, mimeType)) {
+      res.status(400).json({ error: 'File contents do not match the declared image/video type.' });
+      return;
+    }
+
+    const objectName = `${folder}/${crypto.randomUUID()}.${ext}`;
+    const sb = getSupabaseClient();
+    if (sb) {
+      try {
+        const { error: uploadErr } = await sb.storage
+          .from('store-media')
+          .upload(objectName, buffer, {
+            contentType: mimeType,
+            cacheControl: '31536000',
+            upsert: false,
+          });
+        if (!uploadErr) {
+          const { data: pubData } = sb.storage.from('store-media').getPublicUrl(objectName);
+          if (pubData?.publicUrl) {
+            res.status(201).json({
+              url: pubData.publicUrl,
+              storage: 'supabase',
+              mimeType,
+              sizeBytes: buffer.length,
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fallback to local uploads directory when store-media bucket is unavailable
+      }
+    }
+
+    const baseDir = path.resolve(process.cwd(), 'public', 'uploads');
+    const targetPath = path.resolve(baseDir, objectName);
+    if (!targetPath.startsWith(baseDir + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload destination path.' });
+      return;
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, buffer);
+    res.status(201).json({
+      url: `/uploads/${objectName}`,
+      storage: 'local',
+      mimeType,
+      sizeBytes: buffer.length,
+    });
+  });
+
+  // ==================== VISUAL IMAGE SEARCH (GEMINI) ====================
+
+  const escapeHtmlForEmail = (str: string): string =>
+    str
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const sanitizeSafeImageUrl = (raw?: string): string => {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/')) return trimmed;
+    const ext = sanitizeExternalUrl(trimmed);
+    return ext ?? '';
+  };
+
+  app.post('/api/search/image', imageSearchLimiter, async (req: Request, res: Response) => {
+    const dataUrl = String(req.body?.dataUrl ?? '').trim();
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({
+        error: 'Please upload a valid JPG, PNG, or WEBP product photo.',
+      });
+      return;
+    }
+
+    const mimeType = (match[1] === 'image/jpg' ? 'image/jpeg' : match[1]) as
+      | 'image/jpeg'
+      | 'image/png'
+      | 'image/webp';
+    const cleanBase64 = match[2].replace(/\s+/g, '');
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    const maxBytes = 4 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > maxBytes) {
+      res.status(400).json({ error: 'Search image must be between 1 byte and 4 MB.' });
+      return;
+    }
+    if (!hasValidMediaSignature(buffer, mimeType)) {
+      res.status(400).json({ error: 'Uploaded file does not match a valid JPG, PNG, or WEBP image.' });
+      return;
+    }
+
+    const stateCheck = await loadStoreState();
+    if (stateCheck.settings.enableImageSearch === false) {
+      res.status(403).json({ error: 'Visual image search is currently turned off by the store admin.' });
+      return;
+    }
+
+    if (!isGeminiConfigured()) {
+      res.status(503).json({
+        error: 'Visual image search is not configured yet (missing GEMINI_API_KEY on server).',
+      });
+      return;
+    }
+
+    try {
+      const attributes = await analyzeProductSearchImage(cleanBase64, mimeType);
+      const updated = await mutateStoreState((state) => {
+        state.analytics.imageSearchCount = (state.analytics.imageSearchCount ?? 0) + 1;
+        state.analytics.searchCount = (state.analytics.searchCount ?? 0) + 1;
+        return {
+          results: rankProductsByImageAttributes(state.products, attributes),
+          imageSearchCount: state.analytics.imageSearchCount,
+        };
+      });
+      res.json({
+        attributes,
+        results: updated.results,
+        imageSearchCount: updated.imageSearchCount,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to analyze search image.';
+      if (msg === 'GEMINI_NOT_CONFIGURED') {
+        res.status(503).json({ error: 'Visual image search is not configured yet.' });
+        return;
+      }
+      console.error('[image-search] failed:', msg);
+      res.status(502).json({
+        error: 'Could not analyze that photo right now. Please try again with a clearer image.',
+      });
+    }
+  });
+
+  // ==================== ADMIN CSV PRODUCT IMPORT ====================
+
+  app.post('/api/admin/products/import', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const rawList = Array.isArray(req.body?.products) ? req.body.products : [];
+    if (rawList.length === 0 || rawList.length > 200) {
+      res.status(400).json({ error: 'Provide between 1 and 200 product rows to import.' });
+      return;
+    }
+
+    const result = await mutateStoreState((state) => {
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+      const errors: string[] = [];
+
+      rawList.forEach((raw: Record<string, unknown>, idx: number) => {
+        const title = String(raw?.title ?? '').trim().slice(0, 140);
+        const price = Number(raw?.price);
+        if (!title || !Number.isFinite(price) || price < 0) {
+          skipped++;
+          errors.push(`Row ${idx + 1}: missing valid title or price.`);
+          return;
+        }
+        const sku = String(raw?.sku ?? '').trim().slice(0, 64);
+        const id = String(raw?.id ?? '').trim().slice(0, 64);
+        const deptRaw = String(raw?.department ?? 'women').trim().toLowerCase();
+        const department: Product['department'] = deptRaw === 'men' ? 'men' : 'women';
+        const stock = Math.max(0, Math.floor(Number(raw?.stock) || 0));
+        const originalPriceNum = raw?.originalPrice !== undefined && raw?.originalPrice !== '' ? Number(raw.originalPrice) : undefined;
+        const originalPrice = originalPriceNum && Number.isFinite(originalPriceNum) && originalPriceNum > 0 ? originalPriceNum : undefined;
+        const brand = String(raw?.brand ?? 'OVAII').trim().slice(0, 80) || 'OVAII';
+        const category = String(raw?.category ?? 'Tops & Knitwear').trim().slice(0, 60) || 'Tops & Knitwear';
+        const color = String(raw?.color ?? 'Black').trim().slice(0, 40) || 'Black';
+        const statusRaw = String(raw?.status ?? 'Published').trim();
+        const status: Product['status'] =
+          statusRaw === 'Draft' || statusRaw === 'Archived' ? statusRaw : 'Published';
+        const imgUrl = sanitizeSafeImageUrl(
+          typeof raw?.image === 'string'
+            ? raw.image
+            : (raw?.image as { src?: string } | undefined)?.src
+        );
+        const sizes = Array.isArray(raw?.sizes)
+          ? raw.sizes.map((s) => String(s).trim()).filter(Boolean).slice(0, 15)
+          : String(raw?.sizes ?? 'XS,S,M,L,XL')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .slice(0, 15);
+        const isPreOrder = raw?.isPreOrder === true || String(raw?.isPreOrder ?? '').toLowerCase() === 'true';
+        const dropDateIso = String(raw?.dropDateIso ?? '').trim();
+        const dropLabel = String(raw?.dropLabel ?? '').trim().slice(0, 60);
+
+        const existing = state.products.find(
+          (p) => (id && p.id === id) || (sku && p.sku && p.sku.toLowerCase() === sku.toLowerCase())
+        );
+        if (existing) {
+          existing.title = title;
+          existing.price = price;
+          existing.stock = stock;
+          existing.brand = brand;
+          existing.category = category;
+          existing.department = department;
+          existing.status = status;
+          existing.color = color;
+          if (originalPrice !== undefined) existing.originalPrice = originalPrice;
+          if (sku) existing.sku = sku;
+          if (sizes.length > 0) existing.sizes = sizes;
+          if (imgUrl) {
+            existing.image = { ...existing.image, src: imgUrl };
+          }
+          existing.isPreOrder = isPreOrder;
+          existing.dropDateIso = dropDateIso && Number.isFinite(Date.parse(dropDateIso)) ? dropDateIso : undefined;
+          existing.dropLabel = dropLabel || undefined;
+          updated++;
+        } else {
+          const defaultImg = imgUrl || '/assets/products/sneaker_adidas_falcon.jpg';
+          const nextProd: Product = {
+            id: id || `prod-csv-${Date.now()}-${idx}-${crypto.randomBytes(2).toString('hex')}`,
+            sku: sku || `SKU-${Date.now().toString().slice(-5)}-${idx}`,
+            status,
+            department,
+            brand,
+            title,
+            category,
+            fit: 'Regular',
+            price,
+            originalPrice,
+            stock,
+            color,
+            colourways: [
+              {
+                id: `cw-${Date.now()}-${idx}`,
+                name: color,
+                image: { src: defaultImg },
+              },
+            ],
+            sizes: sizes.length > 0 ? sizes : ['XS', 'S', 'M', 'L', 'XL'],
+            isNew: true,
+            featured: false,
+            image: { src: defaultImg },
+            gallery: [{ src: defaultImg }],
+            alt: title,
+            description: String(raw?.description ?? `${brand} ${title}`).trim().slice(0, 800),
+            sizeAndFit: ['Relaxed everyday fit'],
+            productDetails: [`Category: ${category}`],
+            composition: 'See garment care label',
+            care: 'Follow care label instructions',
+            aboutMe: `${brand} seasonal wardrobe piece.`,
+            modelNote: 'Model wears size M',
+            rating: 0,
+            reviewCount: 0,
+            reviews: [],
+            lookProductIds: [],
+            isPreOrder,
+            dropDateIso: dropDateIso && Number.isFinite(Date.parse(dropDateIso)) ? dropDateIso : undefined,
+            dropLabel: dropLabel || undefined,
+          };
+          state.products = [nextProd, ...state.products];
+          created++;
+        }
+      });
+
+      appendActivity(
+        state,
+        `CSV imported ${created} new & updated ${updated} products`,
+        'product',
+        req.authUser!.name
+      );
+      return { created, updated, skipped, errors, products: state.products };
+    });
+
+    res.json({ ok: true, ...result });
+  });
+
+  // ==================== SHOPPABLE LOOKBOOKS CRUD ====================
+
+  const LOOKBOOK_FIELDS: ReadonlyArray<keyof LookbookItem> = [
+    'title',
+    'subtitle',
+    'description',
+    'coverImage',
+    'department',
+    'productIds',
+    'bundleDiscountPercent',
+    'featured',
+    'status',
+  ];
+
+  app.post('/api/admin/lookbooks', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const safe = pickAllowedFields<LookbookItem>(req.body, LOOKBOOK_FIELDS);
+    const title = String(safe.title ?? '').trim().slice(0, 100);
+    if (!title) {
+      res.status(400).json({ error: 'Lookbook title is required.' });
+      return;
+    }
+    const lookbooksRes = await mutateStoreState((state) => {
+      const next: LookbookItem = {
+        id: `look-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        title,
+        subtitle: String(safe.subtitle ?? '').trim().slice(0, 140),
+        description: String(safe.description ?? '').trim().slice(0, 400) || undefined,
+        coverImage: sanitizeSafeImageUrl(safe.coverImage) || '/assets/products/sneaker_adidas_falcon.jpg',
+        department: safe.department === 'women' || safe.department === 'men' ? safe.department : 'all',
+        productIds: Array.isArray(safe.productIds)
+          ? Array.from(new Set(safe.productIds.map((v) => String(v).trim()).filter(Boolean))).slice(0, 12)
+          : [],
+        bundleDiscountPercent: Math.min(50, Math.max(0, Number(safe.bundleDiscountPercent) || 0)),
+        featured: Boolean(safe.featured),
+        status: safe.status === 'Hidden' ? 'Hidden' : 'Active',
+      };
+      state.lookbooks = [next, ...(state.lookbooks ?? [])];
+      appendActivity(state, `Created lookbook "${next.title}"`, 'lookbook', req.authUser!.name);
+      return { lookbook: next, lookbooks: state.lookbooks };
+    });
+    res.status(201).json(lookbooksRes);
+  });
+
+  app.patch('/api/admin/lookbooks/:id', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const safe = pickAllowedFields<LookbookItem>(req.body, LOOKBOOK_FIELDS);
+    const updated = await mutateStoreState((state) => {
+      const list = state.lookbooks ?? [];
+      const idx = list.findIndex((lb) => lb.id === req.params.id);
+      if (idx === -1) return null;
+      const existing = list[idx];
+      const next: LookbookItem = {
+        ...existing,
+        ...safe,
+        title: safe.title !== undefined ? String(safe.title).trim().slice(0, 100) || existing.title : existing.title,
+        subtitle: safe.subtitle !== undefined ? String(safe.subtitle).trim().slice(0, 140) : existing.subtitle,
+        coverImage: safe.coverImage !== undefined ? sanitizeSafeImageUrl(safe.coverImage) || existing.coverImage : existing.coverImage,
+        productIds: Array.isArray(safe.productIds)
+          ? Array.from(new Set(safe.productIds.map((v) => String(v).trim()).filter(Boolean))).slice(0, 12)
+          : existing.productIds,
+        bundleDiscountPercent:
+          safe.bundleDiscountPercent !== undefined
+            ? Math.min(50, Math.max(0, Number(safe.bundleDiscountPercent) || 0))
+            : existing.bundleDiscountPercent,
+      };
+      list[idx] = next;
+      state.lookbooks = list;
+      appendActivity(state, `Updated lookbook "${next.title}"`, 'lookbook', req.authUser!.name);
+      return { lookbook: next, lookbooks: list };
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Lookbook not found.' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/admin/lookbooks/:id', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const lookbooks = await mutateStoreState((state) => {
+      const next = (state.lookbooks ?? []).filter((lb) => lb.id !== req.params.id);
+      state.lookbooks = next;
+      appendActivity(state, 'Deleted a shoppable lookbook', 'lookbook', req.authUser!.name);
+      return next;
+    });
+    res.json({ ok: true, lookbooks });
+  });
+
+  // ==================== DROP WAITLIST ====================
+
+  app.post('/api/drops/waitlist', publicLookupLimiter, async (req: Request, res: Response) => {
+    const productId = String(req.body?.productId ?? '').trim();
+    const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+    if (!productId || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: 'Valid product ID and email address are required.' });
+      return;
+    }
+    const outcome = await mutateStoreState((state) => {
+      const product = state.products.find((p) => p.id === productId);
+      if (!product) return { notFound: true as const };
+      const list = state.dropWaitlist ?? [];
+      const existing = list.find(
+        (w) => w.productId === productId && w.email.toLowerCase() === email && !w.notified
+      );
+      if (existing) return { notFound: false as const, alreadySubscribed: true };
+      const next: DropWaitlistRecord = {
+        id: `dw-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        productId,
+        productTitle: product.title,
+        email,
+        createdAtIso: new Date().toISOString(),
+        notified: false,
+      };
+      state.dropWaitlist = [next, ...list].slice(0, 1000);
+      return { notFound: false as const, alreadySubscribed: false };
+    });
+    if (outcome.notFound) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    res.status(201).json({ ok: true, alreadySubscribed: outcome.alreadySubscribed });
+  });
+
+  app.get('/api/admin/drops/waitlist', requireMarketingRole, async (_req: AuthenticatedRequest, res: Response) => {
+    const state = await loadStoreState();
+    res.json({ dropWaitlist: state.dropWaitlist ?? [] });
+  });
+
+  app.post('/api/admin/drops/notify', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {
+    const productId = String(req.body?.productId ?? '').trim();
+    if (!productId) {
+      res.status(400).json({ error: 'Product ID is required.' });
+      return;
+    }
+    if (!isResendConfigured()) {
+      res.status(503).json({ error: 'RESEND_API_KEY is not configured to send drop notifications.' });
+      return;
+    }
+    const state = await loadStoreState();
+    const product = state.products.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const targets = (state.dropWaitlist ?? []).filter((w) => w.productId === productId && !w.notified);
+    let sentCount = 0;
+    let failedCount = 0;
+    const notifiedIds = new Set<string>();
+    const safeTitle = escapeHtmlForEmail(product.title);
+    const safeBrand = escapeHtmlForEmail(product.brand);
+    const safeStore = escapeHtmlForEmail(state.settings.storeName || 'OVAII');
+    const baseUrl = process.env.APP_URL?.trim().replace(/\/+$/, '') || 'http://localhost:3000';
+    const link = `${baseUrl}/?route=product&id=${encodeURIComponent(product.id)}`;
+    for (const sub of targets) {
+      const sendRes = await sendEmailViaResend({
+        to: sub.email,
+        subject: `It's live: ${product.title} at ${state.settings.storeName || 'OVAII'}`,
+        storeName: state.settings.storeName,
+        replyTo: state.settings.storeEmail,
+        text: `${product.title} by ${product.brand} is now live! Shop it here: ${link}`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:540px;margin:0 auto;padding:24px;color:#111"><p style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#666">${safeStore} · Drop Live</p><h1 style="font-size:22px;margin:8px 0 12px">${safeTitle} is live</h1><p style="font-size:14px;line-height:1.5;color:#333">${safeBrand} is now available to shop. Quantities are limited.</p><p style="margin-top:20px"><a href="${escapeHtmlForEmail(link)}" style="display:inline-block;background:#111;color:#fff;padding:12px 20px;text-decoration:none;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Shop Now</a></p></div>`,
+      });
+      if (sendRes.sent) {
+        sentCount++;
+        notifiedIds.add(sub.id);
+      } else {
+        failedCount++;
+      }
+    }
+    const updatedList = await mutateStoreState((s) => {
+      const nowIso = new Date().toISOString();
+      s.dropWaitlist = (s.dropWaitlist ?? []).map((w) =>
+        notifiedIds.has(w.id) ? { ...w, notified: true, notifiedAtIso: nowIso } : w
+      );
+      appendActivity(
+        s,
+        `Sent drop alert for "${product.title}" (${sentCount} delivered)`,
+        'marketing',
+        req.authUser!.name
+      );
+      return s.dropWaitlist;
+    });
+    res.json({ ok: true, sentCount, failedCount, dropWaitlist: updatedList });
+  });
+
+  // ==================== CUSTOMER SUPPORT INBOX ====================
+
+  app.post('/api/support/inquiries', supportLimiter, async (req: Request, res: Response) => {
+    const customerName = String(req.body?.customerName ?? '').trim().slice(0, 120);
+    const email = String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254);
+    const subject = String(req.body?.subject ?? '').trim().slice(0, 140);
+    const message = String(req.body?.message ?? '').trim().slice(0, 2000);
+    const orderNumber = String(req.body?.orderNumber ?? '').trim().slice(0, 48);
+
+    if (!customerName || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || !subject || !message) {
+      res.status(400).json({ error: 'Please complete name, valid email, subject, and message.' });
+      return;
+    }
+
+    const inquiry = await mutateStoreState((state) => {
+      const nowIso = new Date().toISOString();
+      const next: SupportInquiry = {
+        id: `sup-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        orderNumber: orderNumber || undefined,
+        customerName,
+        email,
+        subject,
+        message,
+        status: 'Open',
+        createdAt: nowLabel(),
+        createdAtIso: nowIso,
+        replies: [
+          {
+            id: `rep-${Date.now()}`,
+            sender: 'customer',
+            authorName: customerName,
+            message,
+            sentAt: nowLabel(),
+          },
+        ],
+      };
+      state.supportInquiries = [next, ...(state.supportInquiries ?? [])].slice(0, 500);
+      return next;
+    });
+
+    res.status(201).json({ ok: true, inquiryId: inquiry.id });
+  });
+
+  app.get('/api/admin/support', requireOrdersRole, async (_req: AuthenticatedRequest, res: Response) => {
+    const state = await loadStoreState();
+    res.json({ supportInquiries: state.supportInquiries ?? [] });
+  });
+
+  app.patch('/api/admin/support/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const statusRaw = String(req.body?.status ?? '');
+    if (statusRaw !== 'Open' && statusRaw !== 'Replied' && statusRaw !== 'Closed') {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const updated = await mutateStoreState((state) => {
+      const list = state.supportInquiries ?? [];
+      const item = list.find((i) => i.id === req.params.id);
+      if (!item) return null;
+      item.status = statusRaw;
+      appendActivity(state, `Marked inquiry from ${item.customerName} as ${statusRaw}`, 'support', req.authUser!.name);
+      return item;
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Support inquiry not found.' });
+      return;
+    }
+    res.json({ inquiry: updated });
+  });
+
+  app.post('/api/admin/support/:id/reply', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const message = String(req.body?.message ?? '').trim().slice(0, 3000);
+    if (!message) {
+      res.status(400).json({ error: 'Reply message is required.' });
+      return;
+    }
+    const updated = await mutateStoreState((state) => {
+      const list = state.supportInquiries ?? [];
+      const item = list.find((i) => i.id === req.params.id);
+      if (!item) return null;
+      item.replies = [
+        ...item.replies,
+        {
+          id: `rep-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          sender: 'admin',
+          authorName: req.authUser!.name,
+          message,
+          sentAt: nowLabel(),
+        },
+      ];
+      item.status = 'Replied';
+      appendActivity(state, `Replied to support inquiry "${item.subject}"`, 'support', req.authUser!.name);
+      return { item, settings: state.settings };
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Support inquiry not found.' });
+      return;
+    }
+
+    const safeStore = escapeHtmlForEmail(updated.settings.storeName || 'OVAII');
+    const safeName = escapeHtmlForEmail(updated.item.customerName);
+    const safeBody = escapeHtmlForEmail(message).replace(/\n/g, '<br/>');
+    const orderLine = updated.item.orderNumber
+      ? `<p style="font-size:12px;color:#555">Order reference: <strong>${escapeHtmlForEmail(updated.item.orderNumber)}</strong></p>`
+      : '';
+    const emailDelivery = await sendEmailViaResend({
+      to: updated.item.email,
+      subject: `Re: ${updated.item.subject}`,
+      storeName: updated.settings.storeName,
+      replyTo: updated.settings.storeEmail,
+      text: `Hi ${updated.item.customerName},\n\n${message}\n\n— ${updated.settings.storeName || 'OVAII'} Support`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#111"><p style="font-size:11px;text-transform:uppercase;letter-spacing:1.4px;color:#666">${safeStore} · Customer Support</p><p style="font-size:14px">Hi ${safeName},</p>${orderLine}<div style="font-size:14px;line-height:1.6;color:#222;margin:14px 0">${safeBody}</div><p style="font-size:12px;color:#666;margin-top:24px">— ${safeStore} Support Team</p></div>`,
+    });
+
+    res.json({ inquiry: updated.item, emailDelivery });
+  });
+
+  app.delete('/api/admin/support/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    await mutateStoreState((state) => {
+      state.supportInquiries = (state.supportInquiries ?? []).filter((i) => i.id !== req.params.id);
+      appendActivity(state, 'Deleted a support inquiry', 'support', req.authUser!.name);
+    });
+    res.json({ ok: true });
+  });
+
   // ==================== VITE DEV / PRODUCTION STATIC ====================
 
   // Unknown API routes always return JSON 404 (never HTML SPA fallback)
@@ -3161,6 +4800,119 @@ async function startServer(): Promise<void> {
       res.status(500).json({ error: 'Internal server error.' });
     }
   });
+
+  // Background maintenance sweeps: expire unpaid card holds & send abandoned-cart reminders
+  const runMaintenanceSweeps = async () => {
+    try {
+      const nowMs = Date.now();
+      const cartReminders = await mutateStoreState((state) => {
+        // 1. Release stock for expired unpaid card orders (idempotent via stockReleased)
+        for (const order of state.orders) {
+          if (
+            order.status === 'Pending payment' &&
+            order.paymentStatus !== 'Paid' &&
+            order.paymentMethod === 'card' &&
+            !order.stockReleased &&
+            order.expiresAtIso &&
+            Number.isFinite(Date.parse(order.expiresAtIso)) &&
+            nowMs > Date.parse(order.expiresAtIso)
+          ) {
+            for (const item of order.items) {
+              const prod = state.products.find((p) => p.id === item.productId);
+              if (!prod) continue;
+              const nextVariantStock = { ...(prod.variantStock ?? {}) };
+              const cw =
+                prod.colourways.find((c) => c.name.toLowerCase() === item.colourName.toLowerCase()) ??
+                prod.colourways[0];
+              if (cw) {
+                const curr = getVariantStock(prod, cw.id, item.size);
+                nextVariantStock[makeVariantKey(cw.id, item.size)] = curr + item.quantity;
+              }
+              prod.variantStock = nextVariantStock;
+              prod.stock = Math.max(0, prod.stock) + item.quantity;
+            }
+            order.status = 'Cancelled';
+            order.stockReleased = true;
+            order.trackingEvents = [
+              {
+                label: 'Order hold expired — reserved stock released',
+                timestamp: nowLabel(),
+                location: 'Automated System',
+              },
+              ...(order.trackingEvents ?? []),
+            ];
+            appendActivity(
+              state,
+              `Released stock for expired unpaid order #${order.orderNumber}`,
+              'order',
+              'System'
+            );
+          }
+        }
+
+        // 2. Identify abandoned carts eligible for automatic recovery email
+        const pending: Array<{ id: string; email: string; customerName: string }> = [];
+        if (state.settings.abandonedCartAutoEmailEnabled && isResendConfigured()) {
+          const delayMs = Math.max(0.25, Number(state.settings.abandonedCartDelayHours) || 2) * 3_600_000;
+          for (const cart of state.abandonedCarts) {
+            if (!cart.reminded && cart.leftAtIso) {
+              const leftMs = Date.parse(cart.leftAtIso);
+              if (Number.isFinite(leftMs) && nowMs - leftMs >= delayMs) {
+                cart.reminded = true;
+                cart.remindedAtIso = new Date().toISOString();
+                pending.push({
+                  id: cart.id,
+                  email: cart.email,
+                  customerName: cart.customerName,
+                });
+              }
+            }
+          }
+        }
+        return {
+          pending,
+          settings: state.settings,
+          templates: state.emailTemplates,
+          products: state.products,
+        };
+      });
+
+      if (cartReminders.pending.length > 0 && isResendConfigured()) {
+        const baseUrl = process.env.APP_URL?.trim().replace(/\/+$/, '') || 'http://localhost:3000';
+        for (const item of cartReminders.pending.slice(0, 10)) {
+          try {
+            const rendered = renderTransactionalOrderEmail({
+              templateId: 'abandoned_cart',
+              templates: cartReminders.templates,
+              settings: cartReminders.settings,
+              products: cartReminders.products,
+              customerName: item.customerName,
+              customerEmail: item.email,
+              baseUrl,
+            });
+            if (rendered.enabled) {
+              await sendEmailViaResend({
+                to: item.email,
+                subject: rendered.subject,
+                html: rendered.html,
+                text: rendered.text,
+                storeName: cartReminders.settings.storeName,
+                replyTo: cartReminders.settings.storeEmail,
+              });
+            }
+          } catch {
+            // Non-blocking sweep email
+          }
+        }
+      }
+    } catch {
+      // Never crash the server from background sweep
+    }
+  };
+
+  setInterval(() => {
+    void runMaintenanceSweeps();
+  }, 5 * 60 * 1000).unref();
 
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => {

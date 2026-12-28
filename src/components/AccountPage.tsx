@@ -72,7 +72,7 @@ interface AccountPageProps {
   onAddToBag: (product: Product, size: string, colour?: Colourway) => void;
   onReorder: (order: OrderRecord) => void;
   onSelectProduct: (product: Product) => void;
-  onNotifyBackInStock: (productTitle: string) => void;
+  onNotifyBackInStock: (productTitle: string, productId?: string) => void;
   onNavigate: (route: RoutePath) => void;
 }
 
@@ -1015,7 +1015,7 @@ export function AccountPage({
                                 disabled={notified}
                                 onClick={() => {
                                   setRestockRequested((prev) => [...prev, p.id]);
-                                  onNotifyBackInStock(p.title);
+                                  onNotifyBackInStock(p.title, p.id);
                                 }}
                                 className="w-full h-9 border border-neutral-950 disabled:border-neutral-300 disabled:text-neutral-400 text-xs font-extrabold uppercase tracking-[0.04em]"
                               >

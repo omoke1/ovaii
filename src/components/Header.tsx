@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -90,6 +91,7 @@ interface HeaderProps {
   topUtilityBar?: TopUtilityBarConfig;
   onCurrencyChange?: (currency: StoreCurrency) => void;
   onOpenCmsLink?: (linkType: CmsLinkType, target: string) => void;
+  onOpenImageSearch?: () => void;
 }
 
 const TOP_BAR_BG_CLASSES: Record<string, string> = {
@@ -504,18 +506,52 @@ export function Header({
   topUtilityBar = DEFAULT_TOP_UTILITY_BAR,
   onCurrencyChange,
   onOpenCmsLink,
+  onOpenImageSearch,
 }: HeaderProps) {
   const miniBagRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const currencyMenuRef = useRef<HTMLDivElement>(null);
+  const searchWrapRef = useRef<HTMLFormElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [currencyMenuOpen, setCurrencyMenuOpen] = useState(false);
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [appModalOpen, setAppModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [expandedMobileCat, setExpandedMobileCat] = useState<string | null>('New in');
+
+  const searchSuggestions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q.length < 2) return { products: [] as Product[], brands: [] as string[], categories: [] as string[] };
+    const matchedProducts = products
+      .filter(
+        (p) =>
+          p.status !== 'Draft' &&
+          p.status !== 'Archived' &&
+          (p.title.toLowerCase().includes(q) ||
+            p.brand.toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q) ||
+            p.color.toLowerCase().includes(q))
+      )
+      .slice(0, 5);
+    const matchedBrands = Array.from(
+      new Set(
+        products
+          .filter((p) => p.status !== 'Draft' && p.status !== 'Archived' && p.brand.toLowerCase().includes(q))
+          .map((p) => p.brand)
+      )
+    ).slice(0, 4);
+    const matchedCats = Array.from(
+      new Set(
+        products
+          .filter((p) => p.status !== 'Draft' && p.status !== 'Archived' && p.category.toLowerCase().includes(q))
+          .map((p) => p.category)
+      )
+    ).slice(0, 4);
+    return { products: matchedProducts, brands: matchedBrands, categories: matchedCats };
+  }, [products, searchQuery]);
 
   useEffect(() => {
     if (mobileSearchOpen) {
@@ -533,7 +569,7 @@ export function Header({
   }, [mobileMenuOpen]);
 
   useEffect(() => {
-    if (!miniBagOpen && !mobileMenuOpen && !userMenuOpen && !currencyMenuOpen && !appModalOpen) return;
+    if (!miniBagOpen && !mobileMenuOpen && !userMenuOpen && !currencyMenuOpen && !appModalOpen && !searchDropdownOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (miniBagOpen && miniBagRef.current && !miniBagRef.current.contains(e.target as Node)) {
         onCloseMiniBag();
@@ -544,6 +580,9 @@ export function Header({
       if (currencyMenuOpen && currencyMenuRef.current && !currencyMenuRef.current.contains(e.target as Node)) {
         setCurrencyMenuOpen(false);
       }
+      if (searchDropdownOpen && searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchDropdownOpen(false);
+      }
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -551,6 +590,7 @@ export function Header({
         setOpenMenu(null);
         setUserMenuOpen(false);
         setCurrencyMenuOpen(false);
+        setSearchDropdownOpen(false);
         setAppModalOpen(false);
         setMobileMenuOpen(false);
         setMobileSearchOpen(false);
@@ -562,7 +602,7 @@ export function Header({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleKey);
     };
-  }, [miniBagOpen, mobileMenuOpen, userMenuOpen, currencyMenuOpen, appModalOpen, onCloseMiniBag]);
+  }, [miniBagOpen, mobileMenuOpen, userMenuOpen, currencyMenuOpen, appModalOpen, searchDropdownOpen, onCloseMiniBag]);
 
   const baseSubnav = activeDept === 'women' ? WOMEN_SUBNAV : MEN_SUBNAV;
   const activeCustomCategories = categories.filter(
@@ -872,11 +912,13 @@ export function Header({
 
           {/* Desktop Search input */}
           <form
+            ref={searchWrapRef}
             onSubmit={(e) => {
               e.preventDefault();
+              setSearchDropdownOpen(false);
               onSearchSubmit();
             }}
-            className="hidden md:block flex-1 min-w-0 max-w-[560px] mx-auto"
+            className="hidden md:block flex-1 min-w-0 max-w-[560px] mx-auto relative"
           >
             <div className="relative flex items-center">
               <label htmlFor="ovaii-global-search" className="sr-only">
@@ -885,11 +927,29 @@ export function Header({
               <input
                 id="ovaii-global-search"
                 type="search"
+                autoComplete="off"
                 value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
+                onFocus={() => setSearchDropdownOpen(true)}
+                onChange={(e) => {
+                  onSearchChange(e.target.value);
+                  setSearchDropdownOpen(true);
+                }}
                 placeholder="Search for items and brands"
-                className="w-full h-10 rounded-full bg-white text-neutral-950 placeholder:text-neutral-500 pl-4 pr-11 text-sm focus:outline-2 focus:outline-sky-500"
+                className={`w-full h-10 rounded-full bg-white text-neutral-950 placeholder:text-neutral-500 pl-4 ${
+                  settings.enableImageSearch !== false && onOpenImageSearch ? 'pr-20' : 'pr-11'
+                } text-sm focus:outline-2 focus:outline-sky-500`}
               />
+              {settings.enableImageSearch !== false && onOpenImageSearch && (
+                <button
+                  type="button"
+                  onClick={onOpenImageSearch}
+                  aria-label="Search by image"
+                  title="Search by photo"
+                  className="absolute right-10 w-8 h-8 rounded-full flex items-center justify-center text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 transition-colors cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 stroke-[2]" />
+                </button>
+              )}
               <button
                 type="submit"
                 aria-label="Search"
@@ -898,6 +958,83 @@ export function Header({
                 <Search className="w-4 h-4 stroke-[2.2]" />
               </button>
             </div>
+
+            {searchDropdownOpen &&
+              searchQuery.trim().length >= 2 &&
+              (searchSuggestions.products.length > 0 ||
+                searchSuggestions.brands.length > 0 ||
+                searchSuggestions.categories.length > 0) && (
+                <div className="absolute left-0 right-0 top-[calc(100%+6px)] bg-white text-neutral-950 border border-neutral-200 shadow-2xl z-50 max-h-[70vh] overflow-y-auto">
+                  {(searchSuggestions.brands.length > 0 || searchSuggestions.categories.length > 0) && (
+                    <div className="p-3 border-b border-neutral-100 flex flex-wrap gap-2">
+                      {searchSuggestions.brands.map((brand) => (
+                        <button
+                          key={`br-${brand}`}
+                          type="button"
+                          onClick={() => {
+                            onSearchChange(brand);
+                            setSearchDropdownOpen(false);
+                            onSearchSubmit();
+                          }}
+                          className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-950 hover:text-white text-[11px] font-bold transition-colors"
+                        >
+                          Brand: {brand}
+                        </button>
+                      ))}
+                      {searchSuggestions.categories.map((cat) => (
+                        <button
+                          key={`ct-${cat}`}
+                          type="button"
+                          onClick={() => {
+                            setSearchDropdownOpen(false);
+                            onSearchChange('');
+                            onNavigate(activeDept, cat);
+                          }}
+                          className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-950 hover:text-white text-[11px] font-bold transition-colors"
+                        >
+                          {cat}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {searchSuggestions.products.length > 0 && (
+                    <div className="divide-y divide-neutral-100">
+                      {searchSuggestions.products.map((prod) => (
+                        <button
+                          key={prod.id}
+                          type="button"
+                          onClick={() => {
+                            setSearchDropdownOpen(false);
+                            onOpenProductById(prod.id);
+                          }}
+                          className="w-full px-3.5 py-2.5 flex items-center gap-3 hover:bg-neutral-50 text-left transition-colors"
+                        >
+                          <div className="w-10 h-12 bg-neutral-100 shrink-0 overflow-hidden">
+                            <SmartImage crop={prod.image} alt={prod.alt} className="w-full h-full" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-neutral-950 truncate">{prod.title}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {prod.brand} · {prod.category}
+                            </p>
+                          </div>
+                          <span className="text-xs font-extrabold tabular-nums text-neutral-950 shrink-0">
+                            {formatMoney(prod.price, settings.currency)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full py-2.5 bg-neutral-50 hover:bg-neutral-100 border-t border-neutral-200 text-[11px] font-extrabold uppercase tracking-[0.06em] text-neutral-950"
+                  >
+                    See all results for &ldquo;{searchQuery.trim()}&rdquo;
+                  </button>
+                </div>
+              )}
           </form>
 
           {/* Utility Icons: Mobile Search, Desktop Admin, Account, Saved, Bag */}
@@ -1069,6 +1206,7 @@ export function Header({
 
             <button
               type="button"
+              data-fly-target="saved"
               onClick={() => {
                 setOpenMenu(null);
                 onNavigate('saved');
@@ -1090,6 +1228,7 @@ export function Header({
             <div className="relative">
               <button
                 type="button"
+                data-fly-target="bag"
                 onClick={onToggleMiniBag}
                 aria-label={`Shopping bag (${bagCount} items)`}
                 aria-expanded={miniBagOpen}
@@ -1319,8 +1458,24 @@ export function Header({
                 value={searchQuery}
                 onChange={(e) => onSearchChange(e.target.value)}
                 placeholder="Search for items and brands"
-                className="w-full h-10 rounded-full bg-white text-neutral-950 placeholder:text-neutral-500 pl-4 pr-11 text-sm focus:outline-2 focus:outline-sky-500"
+                className={`w-full h-10 rounded-full bg-white text-neutral-950 placeholder:text-neutral-500 pl-4 ${
+                  settings.enableImageSearch !== false && onOpenImageSearch ? 'pr-20' : 'pr-11'
+                } text-sm focus:outline-2 focus:outline-sky-500`}
               />
+              {settings.enableImageSearch !== false && onOpenImageSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSearchOpen(false);
+                    onOpenImageSearch();
+                  }}
+                  aria-label="Search by image"
+                  title="Search by photo"
+                  className="absolute right-10 w-8 h-8 rounded-full flex items-center justify-center text-neutral-600 hover:text-neutral-950 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 stroke-[2]" />
+                </button>
+              )}
               <button
                 type="submit"
                 aria-label="Search"

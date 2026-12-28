@@ -21,6 +21,7 @@ import { getVariantStock } from '../utils/inventory';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import { buildWhatsAppUrl } from '../utils/notifications';
 import type { Colourway, Product, ReviewItem, RoutePath, StoreSettings } from '../types';
+import { DropCountdown } from './DropCountdown';
 import { ProductCard } from './ProductCard';
 import { ProductVideoPlayer } from './ProductVideoPlayer';
 import { SmartImage } from './SmartImage';
@@ -34,9 +35,11 @@ interface ProductDetailPageProps {
   savedIds: string[];
   recentlyViewedIds: string[];
   customReviews: ReviewItem[];
+  customerEmail?: string;
   onAddReview: (productId: string, review: ReviewItem) => void;
   onToggleSave: (productId: string) => void;
   onAddToBag: (product: Product, size: string, colour: Colourway) => void;
+  onNotifyRestock?: (productTitle: string, productId: string, size?: string, email?: string) => void;
   onSelectProduct: (product: Product) => void;
   onNavigate: (route: RoutePath) => void;
 }
@@ -50,9 +53,11 @@ export function ProductDetailPage({
   savedIds,
   recentlyViewedIds,
   customReviews,
+  customerEmail,
   onAddReview,
   onToggleSave,
   onAddToBag,
+  onNotifyRestock,
   onSelectProduct,
   onNavigate,
 }: ProductDetailPageProps) {
@@ -71,6 +76,8 @@ export function ProductDetailPage({
   const [shareOpen, setShareOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [restockAlerted, setRestockAlerted] = useState<string[]>([]);
+  const [restockEmailOpen, setRestockEmailOpen] = useState(false);
+  const [restockEmailDraft, setRestockEmailDraft] = useState('');
 
   // Fit Assistant inputs
   const [heightCm, setHeightCm] = useState(168);
@@ -571,17 +578,68 @@ export function ProductDetailPage({
               </div>
             </div>
 
+            {/* Pre-Order / Drop Countdown */}
+            {product.dropDateIso &&
+              Number.isFinite(Date.parse(product.dropDateIso)) &&
+              Date.parse(product.dropDateIso) > Date.now() && (
+                <DropCountdown
+                  productId={product.id}
+                  dropDateIso={product.dropDateIso}
+                  dropLabel={product.dropLabel}
+                  isPreOrder={product.isPreOrder}
+                  showWaitlist
+                  defaultEmail={customerEmail}
+                />
+              )}
+
             {/* Emerald ADD TO BAG (or Notify Me when Out of Stock) + Round Heart Button */}
             <div className="flex items-center gap-3 pt-1">
               {isOutOfStock ? (
-                <button
-                  type="button"
-                  disabled={isRestockRequested}
-                  onClick={() => setRestockAlerted((prev) => [...prev, restockKey])}
-                  className="flex-1 h-12 bg-neutral-950 disabled:bg-neutral-300 disabled:text-neutral-600 text-white text-xs sm:text-sm font-extrabold tracking-[0.06em] uppercase transition-colors"
-                >
-                  {isRestockRequested ? 'Restock alert enabled' : 'Notify me when back in stock'}
-                </button>
+                restockEmailOpen && !isRestockRequested ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = restockEmailDraft.trim().toLowerCase();
+                      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return;
+                      setRestockAlerted((prev) => [...prev, restockKey]);
+                      setRestockEmailOpen(false);
+                      setRestockEmailDraft('');
+                      onNotifyRestock?.(product.title, product.id, selectedSize, clean);
+                    }}
+                    className="flex-1 flex gap-2"
+                  >
+                    <input
+                      type="email"
+                      required
+                      value={restockEmailDraft}
+                      onChange={(e) => setRestockEmailDraft(e.target.value)}
+                      placeholder="Enter email for restock alert"
+                      className="flex-1 h-12 px-3 border border-neutral-300 text-xs bg-white"
+                    />
+                    <button
+                      type="submit"
+                      className="h-12 px-5 bg-neutral-950 text-white text-xs font-extrabold uppercase tracking-[0.06em]"
+                    >
+                      Notify
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isRestockRequested}
+                    onClick={() => {
+                      if (customerEmail) {
+                        setRestockAlerted((prev) => [...prev, restockKey]);
+                        onNotifyRestock?.(product.title, product.id, selectedSize, customerEmail);
+                      } else {
+                        setRestockEmailOpen(true);
+                      }
+                    }}
+                    className="flex-1 h-12 bg-neutral-950 disabled:bg-neutral-300 disabled:text-neutral-600 text-white text-xs sm:text-sm font-extrabold tracking-[0.06em] uppercase transition-colors"
+                  >
+                    {isRestockRequested ? 'Restock alert enabled' : 'Notify me when back in stock'}
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
@@ -1086,10 +1144,10 @@ export function ProductDetailPage({
             <h3 className="text-lg font-extrabold text-neutral-950">Delivery & Returns</h3>
             <ul className="space-y-2.5 text-sm text-neutral-700">
               <li>
-                <span className="font-bold text-neutral-950">Standard delivery:</span> Free on orders over ${settings.freeDeliveryThreshold} (${settings.standardShippingFee.toFixed(2)} under ${settings.freeDeliveryThreshold}). Estimated 3–5 working days.
+                <span className="font-bold text-neutral-950">Standard delivery:</span> Free on orders over {formatMoney(settings.freeDeliveryThreshold, settings.currency)} ({formatMoney(settings.standardShippingFee, settings.currency)} under {formatMoney(settings.freeDeliveryThreshold, settings.currency)}). Estimated 3–5 working days.
               </li>
               <li>
-                <span className="font-bold text-neutral-950">Express next-day:</span> $9.95 when ordered before 8pm.
+                <span className="font-bold text-neutral-950">Express next-day:</span> {formatMoney(settings.expressShippingFee ?? 9.95, settings.currency)} when ordered before 8pm.
               </li>
               <li>
                 <span className="font-bold text-neutral-950">Returns:</span> Free 28-day returns on all unworn items with tags attached.

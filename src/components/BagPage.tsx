@@ -2,12 +2,13 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { Clock, Heart, Minus, Plus, ShoppingBag, Trash2, Truck } from 'lucide-react';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import { getComplementaryMatches } from '../utils/pairing';
-import type { CartItem, Product, RoutePath, StoreSettings } from '../types';
+import type { CartItem, LookbookItem, Product, RoutePath, StoreSettings } from '../types';
 import { ProductCard } from './ProductCard';
 import { SmartImage } from './SmartImage';
 
 interface BagPageProps {
   products: Product[];
+  lookbooks?: LookbookItem[];
   settings: StoreSettings;
   items: CartItem[];
   savedIds: string[];
@@ -27,6 +28,7 @@ interface BagPageProps {
 
 export function BagPage({
   products,
+  lookbooks = [],
   settings,
   items,
   savedIds,
@@ -63,15 +65,43 @@ export function BagPage({
     (sum, entry) => sum + entry.product.price * entry.quantity,
     0
   );
-  const discount = promoApplied
+  const promoDiscount = promoApplied
     ? appliedPromo
       ? appliedPromo.type === 'percent'
         ? subtotal * (appliedPromo.value / 100)
         : Math.min(subtotal, appliedPromo.value)
       : subtotal * (settings.promoDiscountPercent / 100)
     : 0;
+  const cartProductIds = new Set(detailedItems.map((i) => i.productId));
+  let matchedLookbook: LookbookItem | null = null;
+  let bundleDiscount = 0;
+  for (const lb of lookbooks) {
+    if (lb.status !== 'Active' || lb.bundleDiscountPercent <= 0 || lb.productIds.length === 0) continue;
+    if (lb.productIds.every((pid) => cartProductIds.has(pid))) {
+      const lookSum = lb.productIds.reduce((sum, pid) => {
+        const entry = detailedItems.find((e) => e.productId === pid);
+        return sum + (entry ? entry.product.price : 0);
+      }, 0);
+      const pct = Math.min(50, Math.max(0, Number(lb.bundleDiscountPercent) || 0));
+      const candidate = Number((lookSum * (pct / 100)).toFixed(2));
+      if (candidate > bundleDiscount) {
+        bundleDiscount = candidate;
+        matchedLookbook = lb;
+      }
+    }
+  }
+  const usingBundleDiscount = bundleDiscount > promoDiscount;
+  const discount = Math.min(subtotal, Math.max(promoDiscount, bundleDiscount));
   const activePromoLabel = appliedPromo?.code || settings.promoCode;
   const afterDiscount = Math.max(0, subtotal - discount);
+  const taxRate = Math.max(0, Number(settings.taxRatePercent) || 0);
+  const taxIncluded = settings.taxIncludedInPrices !== false;
+  const taxAmount =
+    taxRate > 0
+      ? taxIncluded
+        ? afterDiscount - afterDiscount / (1 + taxRate / 100)
+        : afterDiscount * (taxRate / 100)
+      : 0;
   const shipping =
     detailedItems.length === 0 || afterDiscount >= settings.freeDeliveryThreshold
       ? 0
@@ -165,7 +195,7 @@ export function BagPage({
                 <Truck className="w-4 h-4 text-[#018849] shrink-0" />
                 {remaining === 0
                   ? 'You qualify for FREE standard delivery worldwide.'
-                  : `Spend $${remaining.toFixed(2)} more to unlock FREE standard delivery.`}
+                  : `Spend ${formatMoney(remaining, settings.currency)} more to unlock FREE standard delivery.`}
               </div>
               <div className="mt-2 h-1 w-full bg-neutral-200 overflow-hidden">
                 <div
@@ -198,11 +228,11 @@ export function BagPage({
                                 isSale ? 'text-[#d01345]' : 'text-neutral-950'
                               }`}
                             >
-                              ${(entry.product.price * entry.quantity).toFixed(2)}
+                              {formatMoney(entry.product.price * entry.quantity, settings.currency)}
                             </span>
                             {isSale && (
                               <span className="text-xs text-neutral-500 line-through">
-                                ${(entry.product.originalPrice! * entry.quantity).toFixed(2)}
+                                {formatMoney(entry.product.originalPrice! * entry.quantity, settings.currency)}
                               </span>
                             )}
                           </div>
@@ -290,21 +320,35 @@ export function BagPage({
             <div className="space-y-2.5 text-sm tabular-nums">
               <div className="flex justify-between">
                 <span className="font-bold text-neutral-900">Sub-total</span>
-                <span className="font-semibold">${subtotal.toFixed(2)}</span>
+                <span className="font-semibold">{formatMoney(subtotal, settings.currency)}</span>
               </div>
               {discount > 0 && (
                 <div className="flex justify-between text-[#018849] font-semibold">
-                  <span>Promo ({activePromoLabel})</span>
-                  <span>-${discount.toFixed(2)}</span>
+                  <span>
+                    {usingBundleDiscount && matchedLookbook
+                      ? `Lookbook bundle (${matchedLookbook.bundleDiscountPercent}% off)`
+                      : `Promo (${activePromoLabel})`}
+                  </span>
+                  <span>-{formatMoney(discount, settings.currency)}</span>
+                </div>
+              )}
+              {taxRate > 0 && (
+                <div className="flex justify-between text-neutral-500 text-xs">
+                  <span>
+                    {taxIncluded
+                      ? `VAT / Tax included (${taxRate}%)`
+                      : `Estimated VAT / Tax (${taxRate}%)`}
+                  </span>
+                  <span>{formatMoney(taxAmount, settings.currency)}</span>
                 </div>
               )}
               <div className="flex justify-between">
                 <span className="font-bold text-neutral-900">Delivery</span>
-                <span>{shipping === 0 ? 'Free' : `$${shipping.toFixed(2)}`}</span>
+                <span>{shipping === 0 ? 'Free' : formatMoney(shipping, settings.currency)}</span>
               </div>
               <div className="pt-3 border-t border-neutral-200 flex justify-between text-base font-extrabold text-neutral-950">
                 <span>Estimated Total</span>
-                <span>${total.toFixed(2)}</span>
+                <span>{formatMoney(total, settings.currency)}</span>
               </div>
             </div>
 
@@ -332,7 +376,7 @@ export function BagPage({
                   {appliedPromo
                     ? appliedPromo.type === 'percent'
                       ? `${appliedPromo.value}% off`
-                      : `$${appliedPromo.value.toFixed(2)} off`
+                      : `${formatMoney(appliedPromo.value, settings.currency)} off`
                     : `${settings.promoDiscountPercent}% off`}
                   !
                 </p>

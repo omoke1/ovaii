@@ -38,17 +38,21 @@ export function getStripeClient(): Stripe | null {
   return cachedClient;
 }
 
-function currencyMultiplier(currency: StoreCurrency): number {
-  if (currency === 'NGN') return 1600;
-  if (currency === 'GBP') return 0.79;
+function currencyMultiplier(
+  currency: StoreCurrency,
+  rates?: { GBP?: number; NGN?: number }
+): number {
+  if (currency === 'NGN') return Number(rates?.NGN) > 0 ? Number(rates?.NGN) : 1600;
+  if (currency === 'GBP') return Number(rates?.GBP) > 0 ? Number(rates?.GBP) : 0.79;
   return 1;
 }
 
 export function orderTotalToStripeMinorUnits(
   amountUsd: number,
-  currency: StoreCurrency
+  currency: StoreCurrency,
+  rates?: { GBP?: number; NGN?: number }
 ): number {
-  const converted = amountUsd * currencyMultiplier(currency);
+  const converted = amountUsd * currencyMultiplier(currency, rates);
   return Math.max(0, Math.round(converted * 100));
 }
 
@@ -61,6 +65,8 @@ export function toStripeCurrencyCode(currency: StoreCurrency): 'usd' | 'gbp' | '
 export async function createStripeCheckoutSession(params: {
   order: OrderRecord;
   currency: StoreCurrency;
+  expectedMinorAmount?: number;
+  rates?: { GBP?: number; NGN?: number };
   storeName: string;
   baseUrl: string;
 }): Promise<Stripe.Checkout.Session> {
@@ -70,7 +76,10 @@ export async function createStripeCheckoutSession(params: {
   }
 
   const currencyCode = toStripeCurrencyCode(params.currency);
-  const amountMinor = orderTotalToStripeMinorUnits(params.order.total, params.currency);
+  const amountMinor =
+    typeof params.expectedMinorAmount === 'number' && params.expectedMinorAmount > 0
+      ? Math.round(params.expectedMinorAmount)
+      : orderTotalToStripeMinorUnits(params.order.total, params.currency, params.rates);
   const safeBase = params.baseUrl.replace(/\/+$/, '');
   const encodedOrder = encodeURIComponent(params.order.orderNumber);
 

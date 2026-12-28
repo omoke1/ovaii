@@ -8,6 +8,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { api } from '../../utils/api';
 import { IMAGE_PRESETS } from './AdminShared';
 
 interface ProductImageUploaderProps {
@@ -51,11 +52,12 @@ export function ProductImageUploader({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [urlInput, setUrlInput] = useState('');
   const [dragActive, setDragActive] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
 
   const showFeedback = (msg: string) => {
     setPasteFeedback(msg);
-    window.setTimeout(() => setPasteFeedback((c) => (c === msg ? null : c)), 2200);
+    window.setTimeout(() => setPasteFeedback((c) => (c === msg ? null : c)), 3000);
   };
 
   const appendPhotos = (items: string[]) => {
@@ -65,19 +67,45 @@ export function ProductImageUploader({
   };
 
   const handleFiles = async (fileList: FileList | File[]) => {
-    const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-    const rawFiles = Array.from(fileList).filter((f) => f.type.startsWith('image/'));
+    const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+    const rawFiles = Array.from(fileList).filter(
+      (f) => f.type.startsWith('image/') && f.type !== 'image/svg+xml'
+    );
     if (rawFiles.length === 0) return;
     const files = rawFiles.filter((f) => f.size <= MAX_IMAGE_BYTES);
     if (files.length < rawFiles.length) {
-      showFeedback('Some images exceeded the 2MB limit and were skipped');
+      showFeedback('Some images exceeded the 4MB limit or were SVG and were skipped');
     }
     if (files.length === 0) return;
+    setUploading(true);
     try {
-      const urls = await Promise.all(files.map(readFileAsDataUrl));
-      appendPhotos(urls);
+      const uploadedUrls: string[] = [];
+      let failedCount = 0;
+      for (const file of files) {
+        const dataUrl = await readFileAsDataUrl(file);
+        try {
+          const res = await api.uploadAdminMedia({
+            dataUrl,
+            filename: file.name || 'product-photo.jpg',
+            folder: 'products',
+          });
+          uploadedUrls.push(res.url);
+        } catch {
+          failedCount += 1;
+        }
+      }
+      if (uploadedUrls.length > 0) {
+        appendPhotos(uploadedUrls);
+        if (failedCount > 0) {
+          showFeedback(`Uploaded ${uploadedUrls.length} photo${uploadedUrls.length === 1 ? '' : 's'} (${failedCount} failed)`);
+        }
+      } else {
+        showFeedback('Image upload failed. Paste an image URL or try a smaller JPG/PNG/WebP.');
+      }
     } catch {
       showFeedback('Could not read selected image file');
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -205,11 +233,12 @@ export function ProductImageUploader({
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
+              disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="h-8 px-3.5 bg-neutral-950 hover:bg-neutral-800 text-white text-[11px] font-extrabold uppercase tracking-[0.04em] inline-flex items-center gap-1.5"
+              className="h-8 px-3.5 bg-neutral-950 hover:bg-neutral-800 disabled:opacity-60 text-white text-[11px] font-extrabold uppercase tracking-[0.04em] inline-flex items-center gap-1.5"
             >
               <ImagePlus className="w-3.5 h-3.5" />
-              Upload from device
+              {uploading ? 'Uploading…' : 'Upload from device'}
             </button>
             <select
               defaultValue=""

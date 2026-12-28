@@ -164,6 +164,15 @@ create table if not exists public.activity_log (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.otp_challenges (
+  email text primary key,
+  code_hash text not null,
+  expires_at bigint not null,
+  attempts integer not null default 0,
+  last_sent_at bigint not null,
+  updated_at timestamptz not null default now()
+);
+
 -- Enable Row-Level Security (RLS) on every public table and deny direct browser/anon access.
 -- All reads/writes must go through the Express backend using SUPABASE_SERVICE_ROLE_KEY.
 do $$
@@ -178,3 +187,5 @@ begin
   end loop;
 end $$;
 
+-- Optional: Create a public Storage bucket named 'store-media' in Supabase Storage
+-- so admin uploads via POST /api/admin/media/upload persist off-database.

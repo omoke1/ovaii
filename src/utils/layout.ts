@@ -18,10 +18,12 @@ export type AdminSection =
   | 'orders'
   | 'products'
   | 'collections'
+  | 'lookbooks'
   | 'brands'
   | 'blog'
   | 'pages'
   | 'emails'
+  | 'support'
   | 'customers'
   | 'marketing'
   | 'analytics'
@@ -129,23 +131,23 @@ export const TEAM_ROLES: TeamRole[] = [
 export const ROLE_ACCESS_MAP: Record<TeamRole, { summary: string; sections: AdminSection[] }> = {
   Admin: {
     summary: 'Full administrative access including team, billing & security',
-    sections: ['overview', 'orders', 'products', 'collections', 'brands', 'blog', 'pages', 'emails', 'customers', 'marketing', 'analytics', 'team', 'settings'],
+    sections: ['overview', 'orders', 'products', 'collections', 'lookbooks', 'brands', 'blog', 'pages', 'emails', 'support', 'customers', 'marketing', 'analytics', 'team', 'settings'],
   },
   Manager: {
-    summary: 'Orders, products, blog, emails, customers and marketing',
-    sections: ['overview', 'orders', 'products', 'collections', 'brands', 'blog', 'emails', 'customers', 'marketing', 'analytics'],
+    summary: 'Orders, products, lookbooks, support, blog, emails, customers and marketing',
+    sections: ['overview', 'orders', 'products', 'collections', 'lookbooks', 'brands', 'blog', 'emails', 'support', 'customers', 'marketing', 'analytics'],
   },
   'Inventory Manager': {
-    summary: 'Products, collections, brands and stock',
-    sections: ['overview', 'products', 'collections', 'brands'],
+    summary: 'Products, collections, lookbooks, brands and stock',
+    sections: ['overview', 'products', 'collections', 'lookbooks', 'brands'],
   },
   'Order Manager': {
-    summary: 'Orders, shipping, fulfillment and customer email templates',
-    sections: ['overview', 'orders', 'emails', 'customers'],
+    summary: 'Orders, shipping, fulfillment, support inbox and customer email templates',
+    sections: ['overview', 'orders', 'support', 'emails', 'customers'],
   },
   'Marketing Manager': {
-    summary: 'Blog, SEO, email templates, marketing, campaigns and analytics',
-    sections: ['overview', 'blog', 'emails', 'marketing', 'analytics'],
+    summary: 'Lookbooks, blog, SEO, email templates, marketing, campaigns and analytics',
+    sections: ['overview', 'lookbooks', 'blog', 'emails', 'marketing', 'analytics'],
   },
 };
 
@@ -168,13 +170,49 @@ export function containerWidthClass(
   return 'w-full px-4 sm:px-6 lg:px-8';
 }
 
-export function formatMoney(amountUsd: number, currency: StoreCurrency = 'USD'): string {
+export const DEFAULT_EXCHANGE_RATES = {
+  GBP: 0.79,
+  NGN: 1600,
+};
+
+let activeExchangeRates: { GBP: number; NGN: number } = { ...DEFAULT_EXCHANGE_RATES };
+
+export function setActiveExchangeRates(rates?: { GBP?: number; NGN?: number }): void {
+  const gbp = Number(rates?.GBP);
+  const ngn = Number(rates?.NGN);
+  activeExchangeRates = {
+    GBP: Number.isFinite(gbp) && gbp > 0 ? gbp : DEFAULT_EXCHANGE_RATES.GBP,
+    NGN: Number.isFinite(ngn) && ngn > 0 ? ngn : DEFAULT_EXCHANGE_RATES.NGN,
+  };
+}
+
+export function resolveExchangeRate(
+  currency: StoreCurrency,
+  rates?: { GBP?: number; NGN?: number }
+): number {
   if (currency === 'NGN') {
-    const ngn = Math.round(amountUsd * 1600);
+    const val = Number(rates?.NGN);
+    return Number.isFinite(val) && val > 0 ? val : activeExchangeRates.NGN;
+  }
+  if (currency === 'GBP') {
+    const val = Number(rates?.GBP);
+    return Number.isFinite(val) && val > 0 ? val : activeExchangeRates.GBP;
+  }
+  return 1;
+}
+
+export function formatMoney(
+  amountUsd: number,
+  currency: StoreCurrency = 'USD',
+  rates?: { GBP?: number; NGN?: number }
+): string {
+  const rate = resolveExchangeRate(currency, rates);
+  if (currency === 'NGN') {
+    const ngn = Math.round(amountUsd * rate);
     return `₦${ngn.toLocaleString('en-NG')}`;
   }
   if (currency === 'GBP') {
-    return `£${(amountUsd * 0.79).toLocaleString('en-GB', {
+    return `£${(amountUsd * rate).toLocaleString('en-GB', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
@@ -185,15 +223,20 @@ export function formatMoney(amountUsd: number, currency: StoreCurrency = 'USD'):
   })}`;
 }
 
-export function formatCompactMoney(amountUsd: number, currency: StoreCurrency = 'USD'): string {
+export function formatCompactMoney(
+  amountUsd: number,
+  currency: StoreCurrency = 'USD',
+  rates?: { GBP?: number; NGN?: number }
+): string {
+  const rate = resolveExchangeRate(currency, rates);
   if (currency === 'NGN') {
-    const ngn = amountUsd * 1600;
+    const ngn = amountUsd * rate;
     if (ngn >= 1_000_000) return `₦${(ngn / 1_000_000).toFixed(1)}M`;
     if (ngn >= 1_000) return `₦${Math.round(ngn / 1_000)}k`;
     return `₦${Math.round(ngn).toLocaleString('en-NG')}`;
   }
   if (currency === 'GBP') {
-    const gbp = amountUsd * 0.79;
+    const gbp = amountUsd * rate;
     if (gbp >= 1_000_000) return `£${(gbp / 1_000_000).toFixed(1)}M`;
     if (gbp >= 1_000) return `£${(gbp / 1_000).toFixed(1)}k`;
     return `£${gbp.toFixed(0)}`;

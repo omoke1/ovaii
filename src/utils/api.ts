@@ -12,12 +12,15 @@ import type {
   CustomerProfile,
   CustomerUser,
   DiscountCode,
+  DropWaitlistRecord,
   EmailBroadcast,
   EmailTemplateId,
   EmailTemplateRecord,
   ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
+  ImageSearchAttributes,
+  LookbookItem,
   MarketingCampaign,
   NewsletterSubscriber,
   NotificationDispatch,
@@ -28,6 +31,7 @@ import type {
   ReviewItem,
   StorePageRecord,
   StoreSettings,
+  SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
 } from '../types';
@@ -47,10 +51,14 @@ export interface HealthResponse {
 export interface BootstrapResponse {
   dbEngine: 'supabase' | 'local-store';
   resendConfigured: boolean;
+  geminiConfigured?: boolean;
   stripeConfigured?: boolean;
   stripeMode?: 'test' | 'live' | 'unconfigured';
+  paystackConfigured?: boolean;
+  paystackMode?: 'test' | 'live' | 'unconfigured';
   products: Product[];
   collections: CollectionItem[];
+  lookbooks?: LookbookItem[];
   categories: CategoryRecord[];
   featuredBrands: FeaturedBrandItem[];
   blogPosts: BlogPost[];
@@ -73,8 +81,11 @@ export interface BootstrapResponse {
 export interface AdminBootstrapResponse {
   dbEngine: 'supabase' | 'local-store';
   resendConfigured: boolean;
+  geminiConfigured?: boolean;
   stripeConfigured?: boolean;
   stripeMode?: 'test' | 'live' | 'unconfigured';
+  paystackConfigured?: boolean;
+  paystackMode?: 'test' | 'live' | 'unconfigured';
   orders: OrderRecord[];
   returns: ReturnRequest[];
   dispatches: NotificationDispatch[];
@@ -88,6 +99,8 @@ export interface AdminBootstrapResponse {
   customers: CustomerUser[];
   emailTemplates: EmailTemplateRecord[];
   newsletterSubscribers: NewsletterSubscriber[];
+  supportInquiries?: SupportInquiry[];
+  dropWaitlist?: DropWaitlistRecord[];
 }
 
 export interface CustomerAccountPayload {
@@ -243,8 +256,9 @@ export const api = {
     city: string;
     postalCode: string;
     courierId?: string;
-    paymentMethod: 'card' | 'paypal' | 'bank';
+    paymentMethod: 'card' | 'paypal' | 'bank' | 'paystack';
     promoCode?: string;
+    lookbookIds?: string[];
     notes?: string;
     items: Array<{
       productId: string;
@@ -272,6 +286,28 @@ export const api = {
       mode: 'test' | 'live';
       emailDelivery?: EmailDeliveryResult;
     }>('/api/payments/stripe/confirm', { method: 'POST', body: payload }),
+
+  initializePaystackPayment: (payload: { orderNumber: string; email: string }) =>
+    apiRequest<{
+      authorizationUrl: string;
+      reference: string;
+      accessCode: string;
+      mode: 'test' | 'live';
+    }>('/api/payments/paystack/initialize', { method: 'POST', body: payload }),
+
+  confirmPaystackPayment: (payload: { reference: string; orderNumber: string }) =>
+    apiRequest<{
+      verified: boolean;
+      order: OrderRecord;
+      mode: 'test' | 'live';
+      emailDelivery?: EmailDeliveryResult;
+    }>('/api/payments/paystack/confirm', { method: 'POST', body: payload }),
+
+  subscribeRestockAlert: (payload: { productId: string; email: string; size?: string }) =>
+    apiRequest<{ ok: boolean; alreadySubscribed: boolean }>('/api/restock-alerts', {
+      method: 'POST',
+      body: payload,
+    }),
 
   // Customer Auth (Email OTP Primary + Optional Backup Password)
   requestCustomerOtp: (payload: { email: string; name?: string }) =>
@@ -360,6 +396,13 @@ export const api = {
     apiRequest<{ notifications: CustomerNotification[] }>('/api/account/notifications/read', {
       method: 'POST',
       body: { id: id ?? null },
+      auth: 'customer',
+    }),
+
+  saveCustomerSavedIds: (savedIds: string[]) =>
+    apiRequest<{ savedIds: string[] }>('/api/account/saved', {
+      method: 'PUT',
+      body: { savedIds },
       auth: 'customer',
     }),
 
@@ -726,4 +769,158 @@ export const api = {
       categoriesCount: number;
       collectionsCount: number;
     }>('/api/admin/migrate-catalog', { method: 'POST', auth: 'admin' }),
+
+  captureAbandonedCart: (payload: {
+    email: string;
+    customerName?: string;
+    itemsSummary: string;
+    value: number;
+  }) =>
+    apiRequest<{ ok: boolean }>('/api/abandoned-carts/capture', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  remindAbandonedCart: (id: string) =>
+    apiRequest<{
+      ok: boolean;
+      cart: AbandonedCartRecord;
+      emailDelivery: EmailDeliveryResult;
+    }>('/api/admin/abandoned-carts/remind', {
+      method: 'POST',
+      body: { id },
+      auth: 'admin',
+    }),
+
+  uploadAdminMedia: (payload: {
+    dataUrl: string;
+    filename?: string;
+    folder?: string;
+  }) =>
+    apiRequest<{ url: string; storage: 'supabase' | 'local'; mimeType: string; sizeBytes: number }>(
+      '/api/admin/media/upload',
+      {
+        method: 'POST',
+        body: payload,
+        auth: 'admin',
+      }
+    ),
+
+  // Visual Image Search
+  searchByImage: (payload: { dataUrl: string; mimeType?: string }) =>
+    apiRequest<{
+      attributes: ImageSearchAttributes;
+      results: Array<{ product: Product; score: number; matchReasons: string[] }>;
+      imageSearchCount: number;
+    }>('/api/search/image', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  // Admin CSV Product Import
+  importProductsCsv: (products: Array<Partial<Product>>) =>
+    apiRequest<{
+      ok: boolean;
+      created: number;
+      updated: number;
+      skipped: number;
+      errors: string[];
+      products: Product[];
+    }>('/api/admin/products/import', {
+      method: 'POST',
+      body: { products },
+      auth: 'admin',
+    }),
+
+  // Shoppable Lookbooks
+  createLookbook: (lookbook: LookbookItem) =>
+    apiRequest<{ lookbook: LookbookItem; lookbooks: LookbookItem[] }>('/api/admin/lookbooks', {
+      method: 'POST',
+      body: lookbook,
+      auth: 'admin',
+    }),
+
+  updateLookbook: (id: string, patch: Partial<LookbookItem>) =>
+    apiRequest<{ lookbook: LookbookItem; lookbooks: LookbookItem[] }>(
+      `/api/admin/lookbooks/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: patch,
+        auth: 'admin',
+      }
+    ),
+
+  deleteLookbook: (id: string) =>
+    apiRequest<{ ok: boolean; lookbooks: LookbookItem[] }>(
+      `/api/admin/lookbooks/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        auth: 'admin',
+      }
+    ),
+
+  // Pre-Order & Drop Waitlist
+  subscribeDropWaitlist: (payload: { productId: string; email: string }) =>
+    apiRequest<{ ok: boolean; alreadySubscribed: boolean }>('/api/drops/waitlist', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getAdminDropWaitlist: () =>
+    apiRequest<{ dropWaitlist: DropWaitlistRecord[] }>('/api/admin/drops/waitlist', {
+      auth: 'admin',
+    }),
+
+  notifyDropWaitlist: (productId: string) =>
+    apiRequest<{
+      ok: boolean;
+      sentCount: number;
+      failedCount: number;
+      dropWaitlist: DropWaitlistRecord[];
+    }>('/api/admin/drops/notify', {
+      method: 'POST',
+      body: { productId },
+      auth: 'admin',
+    }),
+
+  // Customer Support Inquiries
+  submitSupportInquiry: (payload: {
+    customerName: string;
+    email: string;
+    subject: string;
+    message: string;
+    orderNumber?: string;
+  }) =>
+    apiRequest<{ ok: boolean; inquiryId: string }>('/api/support/inquiries', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getAdminSupportInquiries: () =>
+    apiRequest<{ supportInquiries: SupportInquiry[] }>('/api/admin/support', {
+      auth: 'admin',
+    }),
+
+  updateSupportInquiryStatus: (id: string, status: SupportInquiry['status']) =>
+    apiRequest<{ inquiry: SupportInquiry }>(`/api/admin/support/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: { status },
+      auth: 'admin',
+    }),
+
+  replySupportInquiry: (id: string, message: string) =>
+    apiRequest<{
+      inquiry: SupportInquiry;
+      emailDelivery: EmailDeliveryResult;
+    }>(`/api/admin/support/${encodeURIComponent(id)}/reply`, {
+      method: 'POST',
+      body: { message },
+      auth: 'admin',
+    }),
+
+  deleteSupportInquiry: (id: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/support/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      auth: 'admin',
+    }),
 };

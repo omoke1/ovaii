@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { ArrowRight, Check, Copy, Smartphone, Truck, RotateCcw, X } from 'lucide-react';
 import { EDITORIAL_IMAGES, FEATURED_PDP_ID } from '../data/catalog';
 import { INITIAL_FEATURED_BRANDS } from '../data/cmsSeeds';
-import { containerWidthClass } from '../utils/layout';
-import type { Category, FeaturedBrandItem, Product, RoutePath, StoreSettings } from '../types';
+import { containerWidthClass, formatMoney } from '../utils/layout';
+import type { Category, FeaturedBrandItem, LookbookItem, Product, RoutePath, StoreSettings } from '../types';
+import { LookbooksSection } from './LookbooksSection';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ProductCard } from './ProductCard';
 import { SmartImage } from './SmartImage';
 
@@ -11,12 +13,15 @@ interface HomeViewProps {
   products: Product[];
   settings: StoreSettings;
   featuredBrands?: FeaturedBrandItem[];
+  lookbooks?: LookbookItem[];
   onNavigate: (route: RoutePath, presetCategory?: Category) => void;
   onSelectBrand?: (brand: FeaturedBrandItem) => void;
   savedIds: string[];
   onToggleSave: (productId: string) => void;
   onSelectProduct: (product: Product) => void;
+  onQuickView?: (product: Product) => void;
   onQuickAdd: (product: Product, size: string) => void;
+  onAddLookToBag?: (lookbook: LookbookItem, items: Product[]) => void;
 }
 
 const SEASONAL_EDITS: Array<{
@@ -67,12 +72,15 @@ export function HomeView({
   products,
   settings,
   featuredBrands = INITIAL_FEATURED_BRANDS,
+  lookbooks = [],
   onNavigate,
   onSelectBrand,
   savedIds,
   onToggleSave,
   onSelectProduct,
+  onQuickView,
   onQuickAdd,
+  onAddLookToBag,
 }: HomeViewProps) {
   const [featuredTab, setFeaturedTab] = useState<'all' | 'women' | 'men'>('all');
   const [infoModal, setInfoModal] = useState<InfoModalType>(null);
@@ -474,6 +482,9 @@ export function HomeView({
             <ProductCard
               key={product.id}
               product={product}
+              currency={settings.currency}
+              showQuickView={settings.enableQuickView !== false}
+              onQuickView={onQuickView}
               isSaved={savedIds.includes(product.id)}
               onToggleSave={onToggleSave}
               onSelect={onSelectProduct}
@@ -482,6 +493,20 @@ export function HomeView({
           ))}
         </div>
       </section>
+
+      {/* Shoppable Lookbooks & Outfit Bundles */}
+      {lookbooks && lookbooks.length > 0 && onAddLookToBag && (
+        <LookbooksSection
+          lookbooks={lookbooks}
+          products={products}
+          currency={settings.currency}
+          onAddLookToBag={onAddLookToBag}
+          onOpenProduct={(pid) => {
+            const found = products.find((p) => p.id === pid);
+            if (found) onSelectProduct(found);
+          }}
+        />
+      )}
 
       {/* 6. Partner Brands (Admin Controlled) */}
       {stripBrands.length > 0 && (
@@ -568,10 +593,16 @@ export function HomeView({
             {infoModal === 'app' && (
               <>
                 <Smartphone className="w-7 h-7 text-neutral-950" />
-                <h3 className="text-xl font-extrabold text-neutral-950">Get the OVAII App</h3>
+                <h3 className="text-xl font-extrabold text-neutral-950">
+                  {settings.pwaPromptHeadline || 'Get the OVAII App'}
+                </h3>
                 <p className="text-sm text-neutral-600 leading-relaxed">
-                  Shop new drops early, save boards across devices, and get instant order tracking notifications on iOS and Android.
+                  {settings.pwaPromptSubtext ||
+                    'Shop new drops early, save boards across devices, and access your saved edits offline.'}
                 </p>
+                <div className="pt-2">
+                  <PWAInstallButton label="Install app now" className="w-full" />
+                </div>
               </>
             )}
 
@@ -580,7 +611,7 @@ export function HomeView({
                 <Truck className="w-7 h-7 text-neutral-950" />
                 <h3 className="text-xl font-extrabold text-neutral-950">Worldwide Delivery</h3>
                 <p className="text-sm text-neutral-600 leading-relaxed">
-                  Free standard shipping on orders over ${settings.freeDeliveryThreshold}. Standard fee under threshold is ${settings.standardShippingFee.toFixed(2)}. Express next-day delivery available for $9.95.
+                  Free standard shipping on orders over {formatMoney(settings.freeDeliveryThreshold, settings.currency)}. Standard fee under threshold is {formatMoney(settings.standardShippingFee, settings.currency)}. Express next-day delivery available for {formatMoney(settings.expressShippingFee ?? 9.95, settings.currency)}.
                 </p>
               </>
             )}

@@ -1,10 +1,15 @@
-import { Heart } from 'lucide-react';
-import type { Product } from '../types';
+import { Eye, Heart } from 'lucide-react';
+import type { Product, StoreCurrency } from '../types';
+import { formatMoney } from '../utils/layout';
+import { DropCountdown } from './DropCountdown';
 import { SmartImage } from './SmartImage';
 
 interface ProductCardProps {
   product: Product;
   isSaved: boolean;
+  currency?: StoreCurrency;
+  showQuickView?: boolean;
+  onQuickView?: (product: Product) => void;
   onToggleSave: (productId: string) => void;
   onSelect: (product: Product) => void;
   onQuickAdd: (product: Product, size: string) => void;
@@ -13,6 +18,9 @@ interface ProductCardProps {
 export function ProductCard({
   product,
   isSaved,
+  currency = 'USD',
+  showQuickView = false,
+  onQuickView,
   onToggleSave,
   onSelect,
   onQuickAdd,
@@ -21,6 +29,10 @@ export function ProductCard({
   const discountPct = isSale
     ? Math.round(((product.originalPrice! - product.price) / product.originalPrice!) * 100)
     : 0;
+  const hasFutureDrop =
+    Boolean(product.dropDateIso) &&
+    Number.isFinite(Date.parse(product.dropDateIso!)) &&
+    Date.parse(product.dropDateIso!) > Date.now();
 
   return (
     <article className="group flex flex-col h-full">
@@ -40,18 +52,47 @@ export function ProductCard({
         </button>
 
         {/* Quiet single status tag */}
-        {product.tag && (
-          <span
-            className={`pointer-events-none absolute top-3 left-3 text-[11px] font-bold tracking-[0.04em] uppercase px-2 py-1 ${
-              product.tag === 'Sale'
-                ? 'bg-[#d01345] text-white'
-                : product.tag === 'Selling fast'
-                  ? 'bg-[#2d2d2d] text-white rounded-full px-3'
-                  : 'bg-white/95 text-neutral-950'
-            }`}
+        <div className="pointer-events-none absolute top-3 left-3 flex flex-col items-start gap-1.5 z-10">
+          {product.isPreOrder ? (
+            <span className="bg-neutral-950 text-white text-[10px] font-extrabold tracking-[0.1em] uppercase px-2 py-1">
+              Pre-Order
+            </span>
+          ) : product.tag ? (
+            <span
+              className={`text-[11px] font-bold tracking-[0.04em] uppercase px-2 py-1 ${
+                product.tag === 'Sale'
+                  ? 'bg-[#d01345] text-white'
+                  : product.tag === 'Selling fast'
+                    ? 'bg-[#2d2d2d] text-white rounded-full px-3'
+                    : 'bg-white/95 text-neutral-950'
+              }`}
+            >
+              {product.tag === 'Sale' ? `-${discountPct}%` : product.tag}
+            </span>
+          ) : null}
+          {hasFutureDrop && product.dropDateIso && (
+            <DropCountdown
+              productId={product.id}
+              dropDateIso={product.dropDateIso}
+              isPreOrder={product.isPreOrder}
+              compact
+            />
+          )}
+        </div>
+
+        {/* Quick View button */}
+        {showQuickView && onQuickView && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickView(product);
+            }}
+            aria-label={`Quick view ${product.title}`}
+            className="absolute top-3 right-3 w-9 h-9 rounded-full bg-white/95 hover:bg-neutral-950 hover:text-white text-neutral-950 shadow-sm flex items-center justify-center lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100 transition-all duration-150 z-10 cursor-pointer"
           >
-            {product.tag === 'Sale' ? `-${discountPct}%` : product.tag}
-          </span>
+            <Eye className="w-4 h-4" />
+          </button>
         )}
 
         {/* Save / Wishlist toggle */}
@@ -74,7 +115,9 @@ export function ProductCard({
 
         {/* Quick Add size bar on desktop hover */}
         <div className="hidden lg:flex flex-col gap-1.5 absolute inset-x-0 bottom-0 p-3 pr-16 bg-gradient-to-t from-white/95 via-white/90 to-white/75 translate-y-full group-hover:translate-y-0 group-focus-within:translate-y-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]">
-          <span className="text-[11px] font-semibold text-neutral-700">Quick add</span>
+          <span className="text-[11px] font-semibold text-neutral-700">
+            {product.isPreOrder ? 'Quick pre-order' : 'Quick add'}
+          </span>
           <div className="flex flex-wrap gap-1">
             {product.sizes.slice(0, 5).map((size) => {
               const short = size.split(' - ')[0];
@@ -119,11 +162,11 @@ export function ProductCard({
               isSale ? 'text-[#d01345]' : 'text-neutral-950'
             }`}
           >
-            ${product.price.toFixed(2)}
+            {formatMoney(product.price, currency)}
           </span>
           {isSale && (
             <span className="text-xs text-neutral-500 line-through">
-              ${product.originalPrice!.toFixed(2)}
+              {formatMoney(product.originalPrice!, currency)}
             </span>
           )}
           <span className="ml-auto text-[11px] text-neutral-500 truncate capitalize">

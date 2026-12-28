@@ -41,6 +41,7 @@ interface DepartmentViewProps {
   savedIds: string[];
   onToggleSave: (productId: string) => void;
   onSelectProduct: (product: Product) => void;
+  onQuickView?: (product: Product) => void;
   onQuickAdd: (product: Product, size: string) => void;
   onNavigate: (route: RoutePath) => void;
 }
@@ -211,6 +212,7 @@ export function DepartmentView({
   savedIds,
   onToggleSave,
   onSelectProduct,
+  onQuickView,
   onQuickAdd,
   onNavigate,
 }: DepartmentViewProps) {
@@ -697,6 +699,9 @@ export function DepartmentView({
               <ProductCard
                 key={product.id}
                 product={product}
+                currency={settings.currency}
+                showQuickView={settings.enableQuickView !== false}
+                onQuickView={onQuickView}
                 isSaved={savedIds.includes(product.id)}
                 onToggleSave={onToggleSave}
                 onSelect={onSelectProduct}

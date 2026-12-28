@@ -414,6 +414,44 @@ export function AdminSettingsPage({
                 className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
               />
             </label>
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">GBP rate (per 1 USD)</span>
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={settings.exchangeRates?.GBP ?? 0.79}
+                onChange={(e) => {
+                  const gbp = Math.max(0.01, Number(e.target.value) || 0.79);
+                  onUpdateSettings({
+                    exchangeRates: {
+                      GBP: gbp,
+                      NGN: settings.exchangeRates?.NGN ?? 1600,
+                    },
+                  });
+                }}
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm tabular-nums"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">NGN rate (per 1 USD)</span>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={settings.exchangeRates?.NGN ?? 1600}
+                onChange={(e) => {
+                  const ngn = Math.max(1, Number(e.target.value) || 1600);
+                  onUpdateSettings({
+                    exchangeRates: {
+                      GBP: settings.exchangeRates?.GBP ?? 0.79,
+                      NGN: ngn,
+                    },
+                  });
+                }}
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm tabular-nums"
+              />
+            </label>
           </div>
           <label className="flex items-center gap-2.5 text-sm font-semibold pt-2">
             <input
@@ -841,6 +879,139 @@ export function AdminSettingsPage({
                   </select>
                 </label>
               </div>
+
+              <div className="pt-4 border-t border-neutral-200 space-y-4">
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-[0.05em] text-neutral-950">
+                    Storefront Features, Visual Search, Support &amp; App Install
+                  </p>
+                  <p className="text-[11px] text-neutral-600 mt-0.5">
+                    Toggle and customize the shopping experience across product grids, search bar, currency, support widget, and mobile app prompt.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableQuickView ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableQuickView: e.target.checked });
+                        flashSaved(e.target.checked ? 'Quick View enabled' : 'Quick View disabled');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Enable Product Quick View modal
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableImageSearch ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableImageSearch: e.target.checked });
+                        flashSaved(e.target.checked ? 'Visual image search enabled' : 'Visual image search hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Enable Visual Image Search (camera icon)
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.autoDetectCurrency ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ autoDetectCurrency: e.target.checked });
+                        flashSaved(e.target.checked ? 'Auto-region currency enabled' : 'Auto-region currency disabled');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Auto-detect currency on first visit (GBP/NGN/USD)
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enableSupportWidget ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enableSupportWidget: e.target.checked });
+                        flashSaved(e.target.checked ? 'Support widget enabled' : 'Support widget hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Show floating Support / Inquiry widget
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
+                      checked={settings.enablePwaBanner ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ enablePwaBanner: e.target.checked });
+                        flashSaved(e.target.checked ? 'App install prompt enabled' : 'App install prompt hidden');
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Show Mobile App (PWA) install card
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <span>Default Lookbook Discount %</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={settings.lookbookDefaultDiscountPercent ?? 10}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          lookbookDefaultDiscountPercent: Math.min(50, Math.max(0, Number(e.target.value) || 0)),
+                        })
+                      }
+                      className="w-16 h-8 px-2 border border-neutral-300 bg-white text-xs text-right"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                      Support widget button label
+                    </span>
+                    <input
+                      type="text"
+                      value={settings.supportWidgetLabel ?? 'Need help?'}
+                      onChange={(e) => onUpdateSettings({ supportWidgetLabel: e.target.value })}
+                      className="mt-1 w-full h-9 px-3 border border-neutral-300 bg-white text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                      App install prompt headline
+                    </span>
+                    <input
+                      type="text"
+                      value={settings.pwaPromptHeadline ?? 'Install the OVAII App'}
+                      onChange={(e) => onUpdateSettings({ pwaPromptHeadline: e.target.value })}
+                      className="mt-1 w-full h-9 px-3 border border-neutral-300 bg-white text-xs"
+                    />
+                  </label>
+                  <label className="block sm:col-span-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-600">
+                      App install prompt subtext
+                    </span>
+                    <input
+                      type="text"
+                      value={
+                        settings.pwaPromptSubtext ??
+                        'Faster checkout, saved edits offline, and instant drop alerts right on your home screen.'
+                      }
+                      onChange={(e) => onUpdateSettings({ pwaPromptSubtext: e.target.value })}
+                      className="mt-1 w-full h-9 px-3 border border-neutral-300 bg-white text-xs"
+                    />
+                  </label>
+                </div>
+              </div>
             </div>
           </section>
         </div>
@@ -875,6 +1046,15 @@ export function AdminSettingsPage({
             <label className="flex items-center gap-2.5 font-semibold">
               <input
                 type="checkbox"
+                checked={settings.allowPaystack ?? false}
+                onChange={(e) => onUpdateSettings({ allowPaystack: e.target.checked })}
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Accept Paystack (NGN, card &amp; bank transfer)
+            </label>
+            <label className="flex items-center gap-2.5 font-semibold">
+              <input
+                type="checkbox"
                 checked={settings.allowPayPal ?? true}
                 onChange={(e) => onUpdateSettings({ allowPayPal: e.target.checked })}
                 className="w-4 h-4 accent-neutral-950"
@@ -889,6 +1069,49 @@ export function AdminSettingsPage({
                 className="w-4 h-4 accent-neutral-950"
               />
               Accept bank transfer
+            </label>
+            <label className="flex items-center gap-2.5 font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.allowPaystack ?? false}
+                onChange={(e) => onUpdateSettings({ allowPaystack: e.target.checked })}
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Accept Paystack (NGN / Card / Bank)
+            </label>
+          </div>
+          <div className="pt-3 border-t border-neutral-200 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="block">
+              <span className="text-xs font-bold text-neutral-700">
+                Unpaid card order hold (minutes)
+              </span>
+              <input
+                type="number"
+                min="10"
+                max="1440"
+                value={settings.unpaidOrderHoldMinutes ?? 45}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    unpaidOrderHoldMinutes: Math.min(1440, Math.max(10, Number(e.target.value) || 45)),
+                  })
+                }
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm tabular-nums"
+              />
+              <span className="text-[11px] text-neutral-500 mt-1 block">
+                Reserved stock is automatically released if Stripe payment is not completed within this window.
+              </span>
+            </label>
+            <label className="block sm:col-span-2">
+              <span className="text-xs font-bold text-neutral-700">
+                Bank transfer instructions (shown at checkout)
+              </span>
+              <textarea
+                rows={3}
+                value={settings.bankTransferInstructions ?? ''}
+                onChange={(e) => onUpdateSettings({ bankTransferInstructions: e.target.value })}
+                placeholder="Account name, sort code / routing, account number, and reference format"
+                className="mt-1 w-full p-3 border border-neutral-300 text-sm"
+              />
             </label>
           </div>
         </section>
@@ -1005,6 +1228,37 @@ export function AdminSettingsPage({
             />
             Email customers tracking updates when shipped
           </label>
+          <div className="pt-3 border-t border-neutral-200 space-y-3">
+            <label className="flex items-center gap-2.5 font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.abandonedCartAutoEmailEnabled ?? false}
+                onChange={(e) =>
+                  onUpdateSettings({ abandonedCartAutoEmailEnabled: e.target.checked })
+                }
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Automatically send abandoned-cart recovery emails via Resend
+            </label>
+            <label className="block max-w-xs">
+              <span className="text-xs font-bold text-neutral-700">
+                Delay before sending reminder (hours)
+              </span>
+              <input
+                type="number"
+                min="0.25"
+                max="168"
+                step="0.25"
+                value={settings.abandonedCartDelayHours ?? 2}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    abandonedCartDelayHours: Math.min(168, Math.max(0.25, Number(e.target.value) || 2)),
+                  })
+                }
+                className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm tabular-nums"
+              />
+            </label>
+          </div>
         </section>
       )}
 

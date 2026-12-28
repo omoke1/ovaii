@@ -17,6 +17,7 @@ import {
   DEFAULT_STORE_SETTINGS,
   INITIAL_CATEGORIES,
   INITIAL_COLLECTIONS,
+  INITIAL_LOOKBOOKS,
 } from '../src/data/adminSeeds.ts';
 import type {
   AbandonedCartRecord,
@@ -30,20 +31,24 @@ import type {
   CustomerNotification,
   CustomerUser,
   DiscountCode,
+  DropWaitlistRecord,
   EmailBroadcast,
   EmailTemplateRecord,
   ExitPopupConfig,
   FeaturedBrandItem,
   FooterConfig,
+  LookbookItem,
   MarketingCampaign,
   NewsletterSubscriber,
   NotificationDispatch,
   OrderRecord,
   Product,
+  RestockAlertRecord,
   ReturnRequest,
   ReviewItem,
   StorePageRecord,
   StoreSettings,
+  SupportInquiry,
   TeamMember,
   TopUtilityBarConfig,
 } from '../src/types.ts';
@@ -66,21 +71,35 @@ export interface StoredTeamAccount extends TeamMember {
   tokenVersion?: number;
 }
 
+export interface OtpChallengeRecord {
+  email: string;
+  codeHash: string;
+  name?: string;
+  expiresAt: number;
+  resendAfter: number;
+  attempts: number;
+}
+
 export interface StoreDatabaseState {
   adminOwnerPasswordHash: string | null;
   processedWebhookIds?: string[];
+  otpChallenges?: Record<string, OtpChallengeRecord>;
   products: Product[];
   orders: OrderRecord[];
   customers: StoredCustomerAccount[];
   team: StoredTeamAccount[];
   returns: ReturnRequest[];
   collections: CollectionItem[];
+  lookbooks?: LookbookItem[];
   categories: CategoryRecord[];
   couriers: CourierPartner[];
   discounts: DiscountCode[];
   campaigns: MarketingCampaign[];
   broadcasts: EmailBroadcast[];
   abandonedCarts: AbandonedCartRecord[];
+  restockAlerts?: RestockAlertRecord[];
+  dropWaitlist?: DropWaitlistRecord[];
+  supportInquiries?: SupportInquiry[];
   dispatches: NotificationDispatch[];
   activityLog: ActivityEntry[];
   featuredBrands: FeaturedBrandItem[];
@@ -107,6 +126,7 @@ export const ZERO_ANALYTICS: StoreDatabaseState['analytics'] = {
   addToBagClicks: 0,
   checkoutStarts: 0,
   searchCount: 0,
+  imageSearchCount: 0,
   productClickMap: {},
   devices: { mobile: 0, desktop: 0, tablet: 0 },
   sources: {},
@@ -115,18 +135,24 @@ export const ZERO_ANALYTICS: StoreDatabaseState['analytics'] = {
 export function createCleanInitialState(): StoreDatabaseState {
   return {
     adminOwnerPasswordHash: null,
+    processedWebhookIds: [],
+    otpChallenges: {},
     products: structuredClone(PRODUCTS),
     orders: [],
     customers: [],
     team: [],
     returns: [],
     collections: structuredClone(INITIAL_COLLECTIONS),
+    lookbooks: structuredClone(INITIAL_LOOKBOOKS),
     categories: structuredClone(INITIAL_CATEGORIES),
     couriers: structuredClone(INITIAL_COURIERS),
     discounts: [],
     campaigns: [],
     broadcasts: [],
     abandonedCarts: [],
+    restockAlerts: [],
+    dropWaitlist: [],
+    supportInquiries: [],
     dispatches: [],
     activityLog: [],
     featuredBrands: structuredClone(INITIAL_FEATURED_BRANDS),
@@ -180,6 +206,10 @@ function formatDbError(err: unknown): string {
   return String(err);
 }
 
+export function getSupabaseClient(): SupabaseClient | null {
+  return getSupabase();
+}
+
 function getSupabase(): SupabaseClient | null {
   const url = process.env.SUPABASE_URL?.trim();
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
@@ -217,8 +247,27 @@ function readLocalState(): StoreDatabaseState {
         ...clean.exitPopupConfig,
         ...(parsed.exitPopupConfig ?? {}),
       },
+      processedWebhookIds: Array.isArray(parsed.processedWebhookIds)
+        ? parsed.processedWebhookIds
+        : [],
+      otpChallenges:
+        parsed.otpChallenges && typeof parsed.otpChallenges === 'object'
+          ? parsed.otpChallenges
+          : {},
       newsletterSubscribers: Array.isArray(parsed.newsletterSubscribers)
         ? parsed.newsletterSubscribers
+        : [],
+      restockAlerts: Array.isArray(parsed.restockAlerts)
+        ? parsed.restockAlerts
+        : [],
+      lookbooks: Array.isArray(parsed.lookbooks)
+        ? parsed.lookbooks
+        : clean.lookbooks,
+      dropWaitlist: Array.isArray(parsed.dropWaitlist)
+        ? parsed.dropWaitlist
+        : [],
+      supportInquiries: Array.isArray(parsed.supportInquiries)
+        ? parsed.supportInquiries
         : [],
       settings: {
         ...clean.settings,
@@ -226,6 +275,10 @@ function readLocalState(): StoreDatabaseState {
         pageWidths: {
           ...clean.settings.pageWidths,
           ...(parsed.settings?.pageWidths ?? {}),
+        },
+        exchangeRates: {
+          ...clean.settings.exchangeRates!,
+          ...(parsed.settings?.exchangeRates ?? {}),
         },
       },
       analytics: {
@@ -347,10 +400,55 @@ async function readSupabaseState(): Promise<StoreDatabaseState> {
     supabaseSchemaReady = true;
     lastSupabaseError = null;
 
+    const storedSettings = cfgMap.get('settings') as StoreSettings | undefined;
+    const mergedSettings: StoreSettings = storedSettings
+      ? {
+          ...clean.settings,
+          ...storedSettings,
+          pageWidths: {
+            ...clean.settings.pageWidths,
+            ...(storedSettings.pageWidths ?? {}),
+          },
+          exchangeRates: {
+            ...clean.settings.exchangeRates!,
+            ...(storedSettings.exchangeRates ?? {}),
+          },
+        }
+      : clean.settings;
+
+    const nowMs = Date.now();
+    const rawOtpMap = cfgMap.get('otpChallenges');
+    const otpChallenges: Record<string, OtpChallengeRecord> = {};
+    if (rawOtpMap && typeof rawOtpMap === 'object') {
+      for (const [k, v] of Object.entries(rawOtpMap as Record<string, OtpChallengeRecord>)) {
+        if (v && typeof v === 'object' && Number(v.expiresAt) > nowMs) {
+          otpChallenges[k] = v;
+        }
+      }
+    }
+
+    // Attempt to merge rows from public.otp_challenges if that table has been created
+    try {
+      const otpRes = await sb.from('otp_challenges').select('email, data, expires_at');
+      if (!otpRes.error && Array.isArray(otpRes.data)) {
+        for (const row of otpRes.data as Array<{ email: string; data: OtpChallengeRecord; expires_at?: string }>) {
+          if (row?.email && row?.data && Number(row.data.expiresAt) > nowMs) {
+            otpChallenges[row.email.toLowerCase()] = row.data;
+          }
+        }
+      }
+    } catch {
+      // Optional table until updated schema.sql is applied
+    }
+
+    const storedWebhooks = cfgMap.get('processedWebhookIds');
+
     return {
       adminOwnerPasswordHash:
         (cfgMap.get('adminOwnerPasswordHash') as string | null | undefined) ?? null,
-      settings: (cfgMap.get('settings') as StoreSettings | undefined) ?? clean.settings,
+      processedWebhookIds: Array.isArray(storedWebhooks) ? (storedWebhooks as string[]) : [],
+      otpChallenges,
+      settings: mergedSettings,
       topUtilityBar:
         (cfgMap.get('topUtilityBar') as TopUtilityBarConfig | undefined) ?? clean.topUtilityBar,
       footerConfig: (() => {
@@ -377,6 +475,14 @@ async function readSupabaseState(): Promise<StoreDatabaseState> {
         (cfgMap.get('blogCategories') as string[] | undefined) ?? clean.blogCategories,
       abandonedCarts:
         (cfgMap.get('abandonedCarts') as AbandonedCartRecord[] | undefined) ?? [],
+      restockAlerts:
+        (cfgMap.get('restockAlerts') as RestockAlertRecord[] | undefined) ?? [],
+      lookbooks:
+        (cfgMap.get('lookbooks') as LookbookItem[] | undefined) ?? clean.lookbooks,
+      dropWaitlist:
+        (cfgMap.get('dropWaitlist') as DropWaitlistRecord[] | undefined) ?? [],
+      supportInquiries:
+        (cfgMap.get('supportInquiries') as SupportInquiry[] | undefined) ?? [],
       customReviews:
         (cfgMap.get('customReviews') as Record<string, ReviewItem[]> | undefined) ?? {},
       analytics:
@@ -466,8 +572,19 @@ async function writeSupabaseState(state: StoreDatabaseState): Promise<void> {
   }
 
   const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const prunedOtpEntries = Object.entries(state.otpChallenges ?? {}).filter(
+    ([, v]) => v && Number(v.expiresAt) > nowMs
+  );
+  const prunedOtpMap: Record<string, OtpChallengeRecord> = Object.fromEntries(prunedOtpEntries);
+  const trimmedWebhooks = Array.isArray(state.processedWebhookIds)
+    ? state.processedWebhookIds.slice(-300)
+    : [];
+
   const configRows = [
     { key: 'adminOwnerPasswordHash', data: state.adminOwnerPasswordHash, updated_at: now },
+    { key: 'processedWebhookIds', data: trimmedWebhooks, updated_at: now },
+    { key: 'otpChallenges', data: prunedOtpMap, updated_at: now },
     { key: 'settings', data: state.settings, updated_at: now },
     { key: 'topUtilityBar', data: state.topUtilityBar, updated_at: now },
     { key: 'footerConfig', data: state.footerConfig, updated_at: now },
@@ -476,6 +593,10 @@ async function writeSupabaseState(state: StoreDatabaseState): Promise<void> {
     { key: 'featuredBrands', data: state.featuredBrands, updated_at: now },
     { key: 'blogCategories', data: state.blogCategories, updated_at: now },
     { key: 'abandonedCarts', data: state.abandonedCarts, updated_at: now },
+    { key: 'restockAlerts', data: state.restockAlerts ?? [], updated_at: now },
+    { key: 'lookbooks', data: state.lookbooks ?? [], updated_at: now },
+    { key: 'dropWaitlist', data: state.dropWaitlist ?? [], updated_at: now },
+    { key: 'supportInquiries', data: state.supportInquiries ?? [], updated_at: now },
     { key: 'customReviews', data: state.customReviews, updated_at: now },
     { key: 'analytics', data: state.analytics, updated_at: now },
   ];
@@ -484,6 +605,20 @@ async function writeSupabaseState(state: StoreDatabaseState): Promise<void> {
     .from('store_config')
     .upsert(configRows, { onConflict: 'key' });
   if (cfgErr) throw cfgErr;
+
+  // Best-effort sync to public.otp_challenges (ignored gracefully if table hasn't been created yet)
+  try {
+    const otpRows = prunedOtpEntries.map(([email, challenge]) => ({
+      email: email.toLowerCase(),
+      code_hash: challenge.codeHash,
+      expires_at: new Date(challenge.expiresAt).toISOString(),
+      data: challenge,
+      updated_at: now,
+    }));
+    await syncTableRows(sb, 'otp_challenges', 'email', otpRows);
+  } catch {
+    // store_config already holds otpChallenges as fallback
+  }
 
   await Promise.all([
     syncTableRows(

@@ -14,13 +14,19 @@ function toPdfSafeText(input: string): string {
     .trim();
 }
 
-function formatPdfMoney(amountUsd: number, currency: StoreCurrency = 'USD'): string {
+function formatPdfMoney(
+  amountUsd: number,
+  currency: StoreCurrency = 'USD',
+  rates?: { GBP?: number; NGN?: number }
+): string {
   if (currency === 'NGN') {
-    const ngn = Math.round(amountUsd * 1600);
+    const rate = Number(rates?.NGN) > 0 ? Number(rates?.NGN) : 1600;
+    const ngn = Math.round(amountUsd * rate);
     return `NGN ${ngn.toLocaleString('en-NG')}`;
   }
   if (currency === 'GBP') {
-    return `£${(amountUsd * 0.79).toLocaleString('en-GB', {
+    const rate = Number(rates?.GBP) > 0 ? Number(rates?.GBP) : 0.79;
+    return `£${(amountUsd * rate).toLocaleString('en-GB', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
@@ -45,7 +51,8 @@ export function generateOrderInvoicePdf(order: OrderRecord, settings: StoreSetti
   const contentWidth = pageWidth - margin * 2;
 
   const brandName = toPdfSafeText((settings.storeName || 'OVAII').toUpperCase());
-  const currency = settings.currency || 'GBP';
+  const currency = order.currency || settings.currency || 'GBP';
+  const rates = settings.exchangeRates;
   const isPaid = order.paymentStatus === 'Paid';
   const paymentBadgeLabel = isPaid
     ? 'PAID'
@@ -260,10 +267,12 @@ export function generateOrderInvoicePdf(order: OrderRecord, settings: StoreSetti
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.text(String(item.quantity), colQtyX, y + 5.6, { align: 'center' });
-    doc.text(formatPdfMoney(item.unitPrice, currency), colPriceX, y + 5.6, { align: 'right' });
+    doc.text(formatPdfMoney(item.unitPrice, currency, rates), colPriceX, y + 5.6, {
+      align: 'right',
+    });
 
     doc.setFont('helvetica', 'bold');
-    doc.text(formatPdfMoney(item.unitPrice * item.quantity, currency), colTotalX, y + 5.6, {
+    doc.text(formatPdfMoney(item.unitPrice * item.quantity, currency, rates), colTotalX, y + 5.6, {
       align: 'right',
     });
 
@@ -293,15 +302,15 @@ export function generateOrderInvoicePdf(order: OrderRecord, settings: StoreSetti
     y += 6;
   };
 
-  drawSummaryRow('Subtotal', formatPdfMoney(order.subtotal, currency));
+  drawSummaryRow('Subtotal', formatPdfMoney(order.subtotal, currency, rates));
 
   if (order.discount > 0) {
-    drawSummaryRow('Discount', `-${formatPdfMoney(order.discount, currency)}`, [1, 136, 73]);
+    drawSummaryRow('Discount', `-${formatPdfMoney(order.discount, currency, rates)}`, [1, 136, 73]);
   }
 
   drawSummaryRow(
     'Shipping',
-    order.shipping === 0 ? 'Free' : formatPdfMoney(order.shipping, currency)
+    order.shipping === 0 ? 'Free' : formatPdfMoney(order.shipping, currency, rates)
   );
 
   if (settings.taxRatePercent > 0) {
@@ -321,7 +330,7 @@ export function generateOrderInvoicePdf(order: OrderRecord, settings: StoreSetti
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.text('TOTAL', summaryX + 3.5, y + 2);
-  doc.text(formatPdfMoney(order.total, currency), margin + contentWidth - 3.5, y + 2, {
+  doc.text(formatPdfMoney(order.total, currency, rates), margin + contentWidth - 3.5, y + 2, {
     align: 'right',
   });
 
