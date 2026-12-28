@@ -30,6 +30,7 @@ import {
   sanitizeCustomerForApi,
   sanitizeTeamForApi,
   type StoreDatabaseState,
+  type StoredCustomerAccount,
 } from './server/db.ts';
 import {
   isResendConfigured,
@@ -74,6 +75,7 @@ import type {
   CollectionItem,
   CourierPartner,
   CustomerAddress,
+  Department,
   DiscountCode,
   DropWaitlistRecord,
   EmailBroadcast,
@@ -190,15 +192,209 @@ function appendActivity(
   ].slice(0, 60);
 }
 
+function normalizePhoneDigits(phone?: string): string {
+  return (phone ?? '').replace(/\D+/g, '');
+}
+
+function orderMatchesCustomer(
+  order: OrderRecord,
+  emailLower: string,
+  phoneDigits: string
+): boolean {
+  const orderEmail = (order.email ?? '').trim().toLowerCase();
+  if (emailLower && orderEmail === emailLower) return true;
+  if (phoneDigits.length >= 7) {
+    const orderPhoneDigits = normalizePhoneDigits(order.phone);
+    if (orderPhoneDigits.length >= 7 && orderPhoneDigits === phoneDigits) return true;
+  }
+  return false;
+}
+
+function findCustomerByEmailOrPhone(
+  state: StoreDatabaseState,
+  email?: string,
+  phone?: string
+): StoredCustomerAccount | undefined {
+  const emailLower = (email ?? '').trim().toLowerCase();
+  if (emailLower) {
+    const byEmail = state.customers.find(
+      (c) => (c.email ?? '').trim().toLowerCase() === emailLower
+    );
+    if (byEmail) return byEmail;
+  }
+  const phoneDigits = normalizePhoneDigits(phone);
+  if (phoneDigits.length >= 7) {
+    return state.customers.find((c) => {
+      const custDigits = normalizePhoneDigits(c.phone);
+      return custDigits.length >= 7 && custDigits === phoneDigits;
+    });
+  }
+  return undefined;
+}
+
+function syncCustomerOrderStats(state: StoreDatabaseState, cust: StoredCustomerAccount): void {
+  const emailLower = (cust.email ?? '').trim().toLowerCase();
+  const phoneDigits = normalizePhoneDigits(cust.phone);
+  const matching = state.orders.filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits));
+  cust.ordersCount = matching.length;
+  cust.totalSpend = Number(
+    matching.reduce((sum, o) => sum + (Number.isFinite(o.total) ? o.total : 0), 0).toFixed(2)
+  );
+}
+
+function ensureCustomerFromOrder(
+  state: StoreDatabaseState,
+  order: OrderRecord,
+  opts?: {
+    reason?: 'guest_checkout' | 'payment_confirmed' | 'backfill';
+    notification?: { title: string; message: string };
+  }
+): StoredCustomerAccount | null {
+  const email = (order.email ?? '').trim().toLowerCase();
+  const phone = (order.phone ?? '').trim();
+  const phoneDigits = normalizePhoneDigits(phone);
+  if (!email && phoneDigits.length < 7) return null;
+
+  const existing = findCustomerByEmailOrPhone(state, email, phone);
+  if (existing) {
+    if (!existing.email && email) existing.email = email;
+    if (!existing.phone && phone) existing.phone = phone;
+    if (!existing.address && order.address) existing.address = order.address;
+    if (!existing.city && order.city) existing.city = order.city;
+    if (!existing.postalCode && order.postalCode) existing.postalCode = order.postalCode;
+    if ((!existing.addresses || existing.addresses.length === 0) && order.address) {
+      existing.addresses = [
+        {
+          id: `addr-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          fullName: (order.customerName || existing.name || 'Customer').slice(0, 80),
+          phone: phone || existing.phone || '',
+          street: order.address,
+          city: order.city || '',
+          state: '',
+          country: '',
+          ...(order.postalCode ? { postalCode: order.postalCode } : {}),
+          isDefault: true,
+        },
+      ];
+    }
+    syncCustomerOrderStats(state, existing);
+    if (opts?.notification) {
+      const list = Array.isArray(existing.notifications) ? existing.notifications : [];
+      if (list[0]?.title !== opts.notification.title) {
+        existing.notifications = [
+          {
+            id: `notif-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            title: opts.notification.title,
+            message: opts.notification.message,
+            type: 'order',
+            timestamp: nowLabel(),
+            read: false,
+          },
+          ...list,
+        ];
+      }
+    }
+    return existing;
+  }
+
+  const firstItemProdId = order.items?.[0]?.productId;
+  const matchedProduct = firstItemProdId
+    ? state.products.find((p) => p.id === firstItemProdId)
+    : undefined;
+  const preferredDept: Department = matchedProduct?.department ?? 'women';
+  const fallbackNameFromEmail = email
+    ? email
+        .split('@')[0]
+        .replace(/[._-]+/g, ' ')
+        .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    : '';
+  const resolvedName = (order.customerName?.trim() || fallbackNameFromEmail || 'Guest Customer').slice(
+    0,
+    80
+  );
+  const reason = opts?.reason ?? 'guest_checkout';
+  const notes =
+    reason === 'payment_confirmed'
+      ? 'Auto-created from paid order'
+      : reason === 'backfill'
+        ? 'Auto-created from existing order'
+        : 'Auto-created from guest checkout';
+
+  const created: StoredCustomerAccount = {
+    id: `cust-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    name: resolvedName,
+    email,
+    ...(phone ? { phone } : {}),
+    ...(order.address ? { address: order.address } : {}),
+    ...(order.city ? { city: order.city } : {}),
+    ...(order.postalCode ? { postalCode: order.postalCode } : {}),
+    tier: 'Standard',
+    status: 'Active',
+    ordersCount: 0,
+    totalSpend: 0,
+    joinedAt: reason === 'backfill' && order.placedAt ? order.placedAt : todayLabel(),
+    preferredDept,
+    preferredSize: order.items?.[0]?.size || 'S - UK 8-10',
+    emailVerified: false,
+    passwordHash: '',
+    tokenVersion: 0,
+    marketingOptIn: false,
+    notes,
+    addresses: order.address
+      ? [
+          {
+            id: `addr-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            fullName: resolvedName,
+            phone,
+            street: order.address,
+            city: order.city || '',
+            state: '',
+            country: '',
+            ...(order.postalCode ? { postalCode: order.postalCode } : {}),
+            isDefault: true,
+          },
+        ]
+      : [],
+    savedIds: [],
+    notifications: opts?.notification
+      ? [
+          {
+            id: `notif-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            title: opts.notification.title,
+            message: opts.notification.message,
+            type: 'order',
+            timestamp: nowLabel(),
+            read: false,
+          },
+        ]
+      : [],
+  };
+
+  state.customers = [created, ...state.customers];
+  syncCustomerOrderStats(state, created);
+  if (reason !== 'backfill') {
+    appendActivity(
+      state,
+      `Customer record created for ${created.name} (#${order.orderNumber})`,
+      'order',
+      'System'
+    );
+  }
+  return created;
+}
+
 function buildSafeCustomerAccountPayload(
   state: StoreDatabaseState,
   customerId: string
 ) {
   const cust = state.customers.find((c) => c.id === customerId);
   if (!cust) return null;
-  const emailLower = cust.email.toLowerCase();
-  const orders = state.orders.filter((o) => o.email.toLowerCase() === emailLower);
-  const returns = state.returns.filter((r) => r.email.toLowerCase() === emailLower);
+  const emailLower = (cust.email ?? '').trim().toLowerCase();
+  const phoneDigits = normalizePhoneDigits(cust.phone);
+  const orders = state.orders.filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits));
+  const returns = emailLower
+    ? state.returns.filter((r) => (r.email ?? '').trim().toLowerCase() === emailLower)
+    : [];
   return {
     user: sanitizeCustomerForApi(cust),
     profile: {
@@ -354,6 +550,13 @@ async function startServer(): Promise<void> {
                 },
                 ...(order.trackingEvents ?? []),
               ];
+              ensureCustomerFromOrder(state, order, {
+                reason: 'payment_confirmed',
+                notification: {
+                  title: `Payment confirmed for Order #${order.orderNumber}`,
+                  message: `Your payment via Stripe has been verified and your order is now being prepared.`,
+                },
+              });
               appendActivity(state, `Stripe verified payment for #${order.orderNumber}`, 'order', 'Stripe Webhook');
             }
             state.processedWebhookIds = [event.id, ...seen].slice(0, 500);
@@ -483,6 +686,13 @@ async function startServer(): Promise<void> {
                   },
                   ...(order.trackingEvents ?? []),
                 ];
+                ensureCustomerFromOrder(state, order, {
+                  reason: 'payment_confirmed',
+                  notification: {
+                    title: `Payment confirmed for Order #${order.orderNumber}`,
+                    message: `Your payment via Paystack has been verified and your order is now being prepared.`,
+                  },
+                });
                 appendActivity(state, `Paystack verified payment for #${order.orderNumber}`, 'order', 'Paystack Webhook');
               }
               state.processedWebhookIds = [eventId, ...seen].slice(0, 500);
@@ -589,6 +799,13 @@ async function startServer(): Promise<void> {
               },
               ...(order.trackingEvents ?? []),
             ];
+            ensureCustomerFromOrder(state, order, {
+              reason: 'payment_confirmed',
+              notification: {
+                title: `Payment confirmed for Order #${order.orderNumber}`,
+                message: `Your payment has been verified and your order is now being prepared.`,
+              },
+            });
             appendActivity(state, `Verified payment for #${order.orderNumber}`, 'order', 'Payment Webhook');
           }
           state.processedWebhookIds = [eventId, ...seen].slice(0, 500);
@@ -1421,22 +1638,13 @@ async function startServer(): Promise<void> {
 
         state.orders = [order, ...state.orders];
 
-        const existingCustomer = state.customers.find((c) => c.email.toLowerCase() === email);
-        if (existingCustomer) {
-          existingCustomer.ordersCount += 1;
-          existingCustomer.totalSpend = Number((existingCustomer.totalSpend + order.total).toFixed(2));
-          existingCustomer.notifications = [
-            {
-              id: `notif-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-              title: `Order #${order.orderNumber} received`,
-              message: `Your order has been reserved and is awaiting payment confirmation.`,
-              type: 'order',
-              timestamp: nowLabel(),
-              read: false,
-            },
-            ...existingCustomer.notifications,
-          ];
-        }
+        ensureCustomerFromOrder(state, order, {
+          reason: 'guest_checkout',
+          notification: {
+            title: `Order #${order.orderNumber} received`,
+            message: `Your order has been reserved and is awaiting payment confirmation.`,
+          },
+        });
 
         const newDispatches = createOrderDispatches(
           order,
@@ -1655,6 +1863,13 @@ async function startServer(): Promise<void> {
             },
             ...(order.trackingEvents ?? []),
           ];
+          ensureCustomerFromOrder(state, order, {
+            reason: 'payment_confirmed',
+            notification: {
+              title: `Payment confirmed for Order #${order.orderNumber}`,
+              message: `Your payment via Stripe has been verified and your order is now being prepared.`,
+            },
+          });
           appendActivity(state, `Stripe confirmed payment for #${order.orderNumber}`, 'order', 'Stripe Checkout');
         }
         return {
@@ -1857,6 +2072,13 @@ async function startServer(): Promise<void> {
             },
             ...(order.trackingEvents ?? []),
           ];
+          ensureCustomerFromOrder(state, order, {
+            reason: 'payment_confirmed',
+            notification: {
+              title: `Payment confirmed for Order #${order.orderNumber}`,
+              message: `Your payment via Paystack has been verified and your order is now being prepared.`,
+            },
+          });
           appendActivity(state, `Paystack confirmed payment for #${order.orderNumber}`, 'order', 'Paystack Checkout');
         }
         return {
@@ -2693,7 +2915,22 @@ async function startServer(): Promise<void> {
   // ==================== PROTECTED ADMIN APIs (LIVE RBAC ENFORCED) ====================
 
   app.get('/api/admin/bootstrap', requireStaff, async (req: AuthenticatedRequest, res: Response) => {
-    const state = await loadStoreState();
+    let state = await loadStoreState();
+    const needsCustomerBackfill = state.orders.some((o) => {
+      const email = (o.email ?? '').trim().toLowerCase();
+      const phoneDigits = normalizePhoneDigits(o.phone);
+      if (!email && phoneDigits.length < 7) return false;
+      return !findCustomerByEmailOrPhone(state, email, o.phone);
+    });
+    if (needsCustomerBackfill) {
+      state = await mutateStoreState((s) => {
+        // Iterate oldest-to-newest so newer customers appear first and stats stay accurate.
+        for (let i = s.orders.length - 1; i >= 0; i -= 1) {
+          ensureCustomerFromOrder(s, s.orders[i], { reason: 'backfill' });
+        }
+        return s;
+      });
+    }
     const role = req.authUser!.role ?? 'Manager';
     const isAdmin = role === 'Admin';
     const canSeeMarketing = isAdmin || role === 'Manager' || role === 'Marketing Manager';
@@ -2941,9 +3178,7 @@ async function startServer(): Promise<void> {
           req.authUser!.name
         );
 
-        const cust = state.customers.find(
-          (c) => c.email.toLowerCase() === updated.email.toLowerCase()
-        );
+        const cust = findCustomerByEmailOrPhone(state, updated.email, updated.phone);
         if (cust) {
           cust.notifications = [
             {
@@ -2954,7 +3189,7 @@ async function startServer(): Promise<void> {
               timestamp: nowLabel(),
               read: false,
             },
-            ...cust.notifications,
+            ...(Array.isArray(cust.notifications) ? cust.notifications : []),
           ];
         }
       } else if (patch.paymentStatus) {
@@ -2964,6 +3199,16 @@ async function startServer(): Promise<void> {
           'order',
           req.authUser!.name
         );
+      }
+
+      if (patch.paymentStatus === 'Paid') {
+        ensureCustomerFromOrder(state, updated, {
+          reason: 'payment_confirmed',
+          notification: {
+            title: `Payment confirmed for Order #${orderNumber}`,
+            message: `Your payment has been confirmed and your order is now being processed.`,
+          },
+        });
       }
 
       return {
