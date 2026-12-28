@@ -12,6 +12,7 @@ import {
   MessageCircle,
   MessageSquare,
   Package,
+  Pencil,
   Printer,
   RotateCcw,
   ShoppingBag,
@@ -72,6 +73,11 @@ interface AccountPageProps {
   onDeleteAddress: (id: string) => void;
   onSetDefaultAddress: (id: string) => void;
   onSubmitReturn: (req: ReturnRequest) => void;
+  onUpdateOrderAddress?: (
+    orderNumber: string,
+    patch: { address: string; city: string; postalCode: string; notes?: string }
+  ) => Promise<void>;
+  onCancelOrder?: (orderNumber: string) => Promise<void>;
   onMarkNotificationRead: (id: string) => void;
   onMarkAllNotificationsRead: () => void;
   onToggleSave: (productId: string) => void;
@@ -117,6 +123,8 @@ export function AccountPage({
   onDeleteAddress,
   onSetDefaultAddress,
   onSubmitReturn,
+  onUpdateOrderAddress,
+  onCancelOrder,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
   onToggleSave,
@@ -133,6 +141,18 @@ export function AccountPage({
   const [returnPreselectOrder, setReturnPreselectOrder] = useState<string | null>(null);
   const [restockRequested, setRestockRequested] = useState<string[]>([]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [editingOrderNum, setEditingOrderNum] = useState<string | null>(null);
+  const [addrDraft, setAddrDraft] = useState({
+    address: '',
+    city: '',
+    postalCode: '',
+    notes: '',
+  });
+  const [addrBusy, setAddrBusy] = useState(false);
+  const [addrError, setAddrError] = useState<string | null>(null);
+  const [confirmCancelOrderNum, setConfirmCancelOrderNum] = useState<string | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const widthClass = containerWidthClass(settings.pageWidths?.account ?? 'contained', 'max-w-[1220px]');
 
@@ -844,6 +864,10 @@ export function AccountPage({
                         normStatus !== 'Delivered' &&
                         normStatus !== 'Cancelled' &&
                         normStatus !== 'Refunded';
+                      const canModifyBeforeDispatch =
+                        normStatus === 'Pending payment' || normStatus === 'Processing';
+                      const isEditingAddr = editingOrderNum === order.orderNumber;
+                      const isConfirmingCancel = confirmCancelOrderNum === order.orderNumber;
                       const isExpanded = expandedOrder === order.orderNumber || isActive;
 
                       return (
@@ -868,6 +892,14 @@ export function AccountPage({
                               <p className="text-xs text-neutral-500 mt-1">
                                 Placed {order.placedAt} · {order.deliveryMethod}
                               </p>
+                              <p className="text-xs text-neutral-600 mt-0.5">
+                                Ship to: {order.address}, {order.city} {order.postalCode}
+                              </p>
+                              {order.notes && (
+                                <p className="text-[11px] text-neutral-500 italic mt-0.5">
+                                  Delivery note: {order.notes}
+                                </p>
+                              )}
                             </div>
                             <div className="text-right">
                               <p className="text-sm font-extrabold text-neutral-950 tabular-nums">
@@ -915,6 +947,143 @@ export function AccountPage({
                             ))}
                           </div>
 
+                          {/* Inline Edit Delivery Address (before dispatch) */}
+                          {isEditingAddr && canModifyBeforeDispatch && onUpdateOrderAddress && (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (
+                                  addrDraft.address.trim().length < 3 ||
+                                  addrDraft.city.trim().length < 2 ||
+                                  addrDraft.postalCode.trim().length < 2
+                                ) {
+                                  setAddrError('Enter a valid street address, city, and postcode.');
+                                  return;
+                                }
+                                setAddrError(null);
+                                setAddrBusy(true);
+                                try {
+                                  await onUpdateOrderAddress(order.orderNumber, {
+                                    address: addrDraft.address.trim(),
+                                    city: addrDraft.city.trim(),
+                                    postalCode: addrDraft.postalCode.trim(),
+                                    notes: addrDraft.notes.trim() || undefined,
+                                  });
+                                  setEditingOrderNum(null);
+                                } catch (err) {
+                                  setAddrError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Unable to update shipping address.'
+                                  );
+                                } finally {
+                                  setAddrBusy(false);
+                                }
+                              }}
+                              className="bg-neutral-50 border border-neutral-300 p-4 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-xs font-extrabold uppercase tracking-[0.05em] text-neutral-950">
+                                  Edit Delivery Address
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingOrderNum(null);
+                                    setAddrError(null);
+                                  }}
+                                  className="text-neutral-500 hover:text-neutral-950"
+                                  aria-label="Close address editor"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                                <label className="sm:col-span-2 block">
+                                  <span className="font-bold text-neutral-700">Street address *</span>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={addrDraft.address}
+                                    onChange={(e) =>
+                                      setAddrDraft((prev) => ({ ...prev, address: e.target.value }))
+                                    }
+                                    className="mt-1 w-full h-9 px-3 bg-white border border-neutral-300 focus:border-neutral-950 focus:outline-none"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="font-bold text-neutral-700">City *</span>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={addrDraft.city}
+                                    onChange={(e) =>
+                                      setAddrDraft((prev) => ({ ...prev, city: e.target.value }))
+                                    }
+                                    className="mt-1 w-full h-9 px-3 bg-white border border-neutral-300 focus:border-neutral-950 focus:outline-none"
+                                  />
+                                </label>
+                                <label className="block">
+                                  <span className="font-bold text-neutral-700">Postcode *</span>
+                                  <input
+                                    type="text"
+                                    required
+                                    value={addrDraft.postalCode}
+                                    onChange={(e) =>
+                                      setAddrDraft((prev) => ({
+                                        ...prev,
+                                        postalCode: e.target.value,
+                                      }))
+                                    }
+                                    className="mt-1 w-full h-9 px-3 bg-white border border-neutral-300 focus:border-neutral-950 focus:outline-none"
+                                  />
+                                </label>
+                                <label className="sm:col-span-2 block">
+                                  <span className="font-bold text-neutral-700">
+                                    Delivery note (optional)
+                                  </span>
+                                  <input
+                                    type="text"
+                                    maxLength={240}
+                                    value={addrDraft.notes}
+                                    onChange={(e) =>
+                                      setAddrDraft((prev) => ({ ...prev, notes: e.target.value }))
+                                    }
+                                    placeholder="Gate code, safe place, or gift message"
+                                    className="mt-1 w-full h-9 px-3 bg-white border border-neutral-300 focus:border-neutral-950 focus:outline-none"
+                                  />
+                                </label>
+                              </div>
+                              {addrError && (
+                                <p className="text-xs font-semibold text-rose-700">{addrError}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={addrBusy}
+                                  className="h-9 px-4 bg-[#018849] hover:bg-[#006d3a] disabled:opacity-60 text-white text-xs font-extrabold uppercase tracking-[0.05em]"
+                                >
+                                  {addrBusy ? 'Saving...' : 'Save address'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={addrBusy}
+                                  onClick={() => {
+                                    setEditingOrderNum(null);
+                                    setAddrError(null);
+                                  }}
+                                  className="h-9 px-4 border border-neutral-300 bg-white hover:border-neutral-950 text-xs font-bold"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </form>
+                          )}
+
+                          {cancelError && isConfirmingCancel && (
+                            <p className="text-xs font-semibold text-rose-700">{cancelError}</p>
+                          )}
+
                           {/* Actions */}
                           <div className="flex flex-wrap items-center gap-2 pt-1">
                             <button
@@ -925,6 +1094,87 @@ export function AccountPage({
                               <Printer className="w-3.5 h-3.5" />
                               Invoice
                             </button>
+                            {canModifyBeforeDispatch && onUpdateOrderAddress && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmCancelOrderNum(null);
+                                  setCancelError(null);
+                                  setAddrError(null);
+                                  if (isEditingAddr) {
+                                    setEditingOrderNum(null);
+                                  } else {
+                                    setEditingOrderNum(order.orderNumber);
+                                    setAddrDraft({
+                                      address: order.address ?? '',
+                                      city: order.city ?? '',
+                                      postalCode: order.postalCode ?? '',
+                                      notes: order.notes ?? '',
+                                    });
+                                  }
+                                }}
+                                className="h-8 px-3 border border-neutral-300 hover:border-neutral-950 text-[11px] font-bold inline-flex items-center gap-1.5"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                {isEditingAddr ? 'Close Edit' : 'Edit Address'}
+                              </button>
+                            )}
+                            {canModifyBeforeDispatch &&
+                              onCancelOrder &&
+                              (!isConfirmingCancel ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingOrderNum(null);
+                                    setCancelError(null);
+                                    setConfirmCancelOrderNum(order.orderNumber);
+                                  }}
+                                  className="h-8 px-3 border border-rose-300 text-rose-700 hover:bg-rose-50 text-[11px] font-bold inline-flex items-center gap-1.5"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Cancel Order
+                                </button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-300 px-2 h-8">
+                                  <span className="text-[11px] font-bold text-rose-800">
+                                    Confirm cancel?
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={cancelBusy}
+                                    onClick={async () => {
+                                      setCancelError(null);
+                                      setCancelBusy(true);
+                                      try {
+                                        await onCancelOrder(order.orderNumber);
+                                        setConfirmCancelOrderNum(null);
+                                      } catch (err) {
+                                        setCancelError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Unable to cancel this order.'
+                                        );
+                                      } finally {
+                                        setCancelBusy(false);
+                                      }
+                                    }}
+                                    className="px-2 py-0.5 bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-[10px] font-extrabold uppercase tracking-[0.04em]"
+                                  >
+                                    {cancelBusy ? 'Cancelling...' : 'Yes, cancel'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={cancelBusy}
+                                    onClick={() => {
+                                      setConfirmCancelOrderNum(null);
+                                      setCancelError(null);
+                                    }}
+                                    className="px-2 py-0.5 bg-white border border-neutral-300 text-neutral-800 text-[10px] font-bold"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ))}
                             <button
                               type="button"
                               onClick={() => handleOpenReturnForOrder(order.orderNumber)}

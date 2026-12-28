@@ -2837,6 +2837,183 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.patch('/api/account/orders/:orderNumber/address', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
+    const orderNumber = String(req.params.orderNumber ?? '').trim();
+    const address = String(req.body?.address ?? '').trim().slice(0, 300);
+    const city = String(req.body?.city ?? '').trim().slice(0, 100);
+    const postalCode = String(req.body?.postalCode ?? '').trim().toUpperCase().slice(0, 24);
+    const hasNotes = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'notes');
+    const notes = hasNotes ? String(req.body?.notes ?? '').trim().slice(0, 500) : undefined;
+
+    if (address.length < 3 || city.length < 2 || postalCode.length < 2) {
+      res.status(400).json({ error: 'Please provide a valid street address, city, and postal code.' });
+      return;
+    }
+
+    const result = await mutateStoreState((state) => {
+      const cust = state.customers.find((c) => c.id === req.authUser!.sub);
+      if (!cust) return { status: 404 as const, error: 'Account not found.' };
+      const order = state.orders.find(
+        (o) =>
+          o.orderNumber.toLowerCase() === orderNumber.toLowerCase() &&
+          o.email.toLowerCase() === cust.email.toLowerCase()
+      );
+      if (!order) return { status: 404 as const, error: 'Order not found for this account.' };
+
+      const norm = normalizeOrderStatus(order.status);
+      if (norm !== 'Pending payment' && norm !== 'Processing') {
+        return {
+          status: 409 as const,
+          error: `Order #${order.orderNumber} is already ${norm} and cannot have its address edited.`,
+        };
+      }
+
+      order.address = address;
+      order.city = city;
+      order.postalCode = postalCode;
+      if (hasNotes) {
+        order.notes = notes || undefined;
+      }
+      order.trackingEvents = [
+        {
+          label: 'Delivery address updated by customer',
+          timestamp: nowLabel(),
+          location: 'Account Portal',
+        },
+        ...(order.trackingEvents ?? []),
+      ];
+      appendActivity(
+        state,
+        `Customer updated delivery address on Order #${order.orderNumber}`,
+        'order',
+        cust.name
+      );
+      return { status: 200 as const, order };
+    });
+
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ order: result.order });
+  });
+
+  app.post('/api/account/orders/:orderNumber/cancel', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
+    const orderNumber = String(req.params.orderNumber ?? '').trim();
+    const reason = String(req.body?.reason ?? '').trim().slice(0, 200);
+
+    const result = await mutateStoreState((state) => {
+      const cust = state.customers.find((c) => c.id === req.authUser!.sub);
+      if (!cust) return { status: 404 as const, error: 'Account not found.' };
+      const order = state.orders.find(
+        (o) =>
+          o.orderNumber.toLowerCase() === orderNumber.toLowerCase() &&
+          o.email.toLowerCase() === cust.email.toLowerCase()
+      );
+      if (!order) return { status: 404 as const, error: 'Order not found for this account.' };
+
+      const norm = normalizeOrderStatus(order.status);
+      if (norm !== 'Pending payment' && norm !== 'Processing') {
+        return {
+          status: 409 as const,
+          error: `Order #${order.orderNumber} is already ${norm}. Please request a return once delivered.`,
+        };
+      }
+
+      if (!order.stockReleased) {
+        for (const item of order.items) {
+          const prod = state.products.find((p) => p.id === item.productId);
+          if (!prod) continue;
+          const nextVariantStock = { ...(prod.variantStock ?? {}) };
+          const cw =
+            prod.colourways.find((c) => c.name.toLowerCase() === item.colourName.toLowerCase()) ??
+            prod.colourways[0];
+          if (cw) {
+            const curr = getVariantStock(prod, cw.id, item.size);
+            nextVariantStock[makeVariantKey(cw.id, item.size)] = curr + item.quantity;
+          }
+          prod.variantStock = nextVariantStock;
+          prod.stock = Math.max(0, prod.stock) + item.quantity;
+        }
+        order.stockReleased = true;
+      }
+
+      order.status = 'Cancelled';
+      if (order.paymentStatus === 'Paid') {
+        order.paymentStatus = 'Refunded';
+      }
+      order.trackingEvents = [
+        {
+          label: reason
+            ? `Order cancelled by customer before dispatch (${reason})`
+            : 'Order cancelled by customer before dispatch',
+          timestamp: nowLabel(),
+          location: 'Account Portal',
+        },
+        ...(order.trackingEvents ?? []),
+      ];
+
+      cust.notifications = [
+        {
+          id: `notif-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          title: `Order #${order.orderNumber} cancelled`,
+          message:
+            order.paymentStatus === 'Refunded'
+              ? 'Your order was cancelled before dispatch and marked for refund.'
+              : 'Your order reservation has been cancelled before dispatch.',
+          type: 'order' as const,
+          timestamp: nowLabel(),
+          read: false,
+        },
+        ...(Array.isArray(cust.notifications) ? cust.notifications : []),
+      ].slice(0, 50);
+
+      const newDispatches = createOrderDispatches(
+        order,
+        state.settings,
+        'status_update',
+        state.emailTemplates
+      );
+      state.dispatches = [...newDispatches, ...state.dispatches].slice(0, 80);
+      appendActivity(state, `Customer cancelled Order #${order.orderNumber} before dispatch`, 'order', cust.name);
+
+      return {
+        status: 200 as const,
+        order,
+        notifications: cust.notifications,
+        settings: state.settings,
+        templates: state.emailTemplates,
+        products: state.products,
+      };
+    });
+
+    if (result.status !== 200) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    const rendered = renderTransactionalOrderEmail({
+      templateId: 'order_cancelled',
+      templates: result.templates,
+      settings: result.settings,
+      products: result.products,
+      order: result.order,
+      baseUrl: getAppBaseUrl(req),
+    });
+    if (rendered.enabled && isResendConfigured()) {
+      void sendEmailViaResend({
+        to: result.order.email,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        storeName: result.settings.storeName,
+        replyTo: result.settings.storeEmail,
+      });
+    }
+
+    res.json({ order: result.order, notifications: result.notifications });
+  });
+
   app.post('/api/account/notifications/read', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
     const id = typeof req.body?.id === 'string' ? req.body.id : null;
     const notifications = await mutateStoreState((state) => {
@@ -3816,6 +3993,65 @@ async function startServer(): Promise<void> {
       return merged;
     });
     res.json({ exitPopupConfig: next });
+  });
+
+  app.post('/api/admin/newsletter', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as { email?: string; source?: string };
+    const email = (body.email ?? '').trim().toLowerCase();
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const source: NewsletterSubscriber['source'] =
+      body.source === 'exit_popup' ? 'exit_popup' : 'footer';
+
+    const result = await mutateStoreState((state) => {
+      const existing = state.newsletterSubscribers.find(
+        (sub) => sub.email.toLowerCase() === email
+      );
+      if (existing) {
+        existing.status = 'Active';
+        return { subscriber: existing, created: false };
+      }
+      const subscriber: NewsletterSubscriber = {
+        id: `nl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        email,
+        source,
+        subscribedAt: nowLabel(),
+        status: 'Active',
+      };
+      state.newsletterSubscribers = [subscriber, ...state.newsletterSubscribers];
+      appendActivity(state, `Added newsletter subscriber: ${email}`, 'marketing', req.authUser!.name);
+      return { subscriber, created: true };
+    });
+
+    res.status(result.created ? 201 : 200).json({ subscriber: result.subscriber });
+  });
+
+  app.patch('/api/admin/newsletter/:id', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = req.params.id;
+    const rawStatus = req.body?.status;
+    if (rawStatus !== 'Active' && rawStatus !== 'Unsubscribed') {
+      res.status(400).json({ error: 'Status must be Active or Unsubscribed.' });
+      return;
+    }
+    const updated = await mutateStoreState((state) => {
+      const target = state.newsletterSubscribers.find((s) => s.id === id);
+      if (!target) return null;
+      target.status = rawStatus;
+      appendActivity(
+        state,
+        `Marked newsletter subscriber ${target.email} as ${rawStatus}`,
+        'marketing',
+        req.authUser!.name
+      );
+      return target;
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Subscriber not found.' });
+      return;
+    }
+    res.json({ subscriber: updated });
   });
 
   app.delete('/api/admin/newsletter/:id', requireMarketingRole, async (req: AuthenticatedRequest, res: Response) => {

@@ -1580,6 +1580,27 @@ export default function App() {
     const res = await api.saveExitPopupConfig(next);
     setExitPopupConfig(res.exitPopupConfig);
   }, []);
+  const handleAddNewsletterSubscriber = useCallback(
+    async (email: string, source: 'footer' | 'exit_popup' = 'exit_popup') => {
+      const res = await api.addNewsletterSubscriber({ email, source });
+      setNewsletterSubscribers((prev) => {
+        const exists = prev.some((s) => s.id === res.subscriber.id);
+        return exists
+          ? prev.map((s) => (s.id === res.subscriber.id ? res.subscriber : s))
+          : [res.subscriber, ...prev];
+      });
+    },
+    []
+  );
+  const handleToggleNewsletterSubscriber = useCallback(
+    async (id: string, status: 'Active' | 'Unsubscribed') => {
+      const res = await api.updateNewsletterSubscriberStatus(id, status);
+      setNewsletterSubscribers((prev) =>
+        prev.map((s) => (s.id === id ? res.subscriber : s))
+      );
+    },
+    []
+  );
   const handleDeleteNewsletterSubscriber = useCallback(async (id: string) => {
     await api.deleteNewsletterSubscriber(id);
     setNewsletterSubscribers((prev) => prev.filter((s) => s.id !== id));
@@ -1738,6 +1759,48 @@ export default function App() {
         .catch((err) =>
           showToast(err instanceof Error ? err.message : 'Failed to submit return request')
         );
+    },
+    [showToast]
+  );
+
+  const handleCustomerUpdateOrderAddress = useCallback(
+    async (
+      orderNumber: string,
+      patch: { address: string; city: string; postalCode: string; notes?: string }
+    ) => {
+      const res = await api.updateCustomerOrderAddress(orderNumber, patch);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderNumber === orderNumber
+            ? { ...res.order, status: normalizeOrderStatus(res.order.status) }
+            : o
+        )
+      );
+      showToast(`Updated delivery address for #${orderNumber}`);
+    },
+    [showToast]
+  );
+
+  const handleCustomerCancelOrder = useCallback(
+    async (orderNumber: string) => {
+      const res = await api.cancelCustomerOrder(orderNumber);
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.orderNumber === orderNumber
+            ? { ...res.order, status: normalizeOrderStatus(res.order.status) }
+            : o
+        )
+      );
+      if (res.notifications) {
+        setNotifications(res.notifications);
+      }
+      api
+        .bootstrap()
+        .then((boot) => {
+          if (Array.isArray(boot.products)) setProducts(boot.products);
+        })
+        .catch(() => {});
+      showToast(`Order #${orderNumber} cancelled`);
     },
     [showToast]
   );
@@ -2050,6 +2113,14 @@ export default function App() {
               appliedPromo={appliedPromo}
               appliedPromoCode={appliedPromo?.code}
               customerProfile={isSignedIn ? profile : undefined}
+              savedAddresses={isSignedIn ? addresses : undefined}
+              isSignedIn={isSignedIn}
+              onApplyPromo={handleApplyPromo}
+              onClearPromo={() => {
+                setPromoApplied(false);
+                setAppliedPromo(null);
+              }}
+              onCustomerSignIn={handleCustomerSignIn}
               stripeConfigured={stripeConfigured}
               stripeMode={stripeMode}
               paystackConfigured={paystackConfigured}
@@ -2121,6 +2192,8 @@ export default function App() {
                 onDeleteAddress={handleDeleteAddress}
                 onSetDefaultAddress={handleSetDefaultAddress}
                 onSubmitReturn={handleSubmitReturn}
+                onUpdateOrderAddress={handleCustomerUpdateOrderAddress}
+                onCancelOrder={handleCustomerCancelOrder}
                 onMarkNotificationRead={handleMarkNotificationRead}
                 onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
                 onToggleSave={handleToggleSave}
@@ -2257,6 +2330,8 @@ export default function App() {
                 exitPopupConfig={exitPopupConfig}
                 newsletterSubscribers={newsletterSubscribers}
                 onSaveExitPopupConfig={handleSaveExitPopupConfig}
+                onAddNewsletterSubscriber={handleAddNewsletterSubscriber}
+                onToggleNewsletterSubscriber={handleToggleNewsletterSubscriber}
                 onDeleteNewsletterSubscriber={handleDeleteNewsletterSubscriber}
                 lookbooks={lookbooks}
                 onLookbooksChange={setLookbooks}
@@ -2377,7 +2452,17 @@ export default function App() {
           settings={settings}
           onNavigate={(next) => navigate(next)}
           onOpenCmsLink={handleOpenCmsLink}
-          onNewsletterSubscribed={() => showToast('Thanks for joining the OVAII newsletter!')}
+          onNewsletterSubscribed={(_email, subscriber) => {
+            if (subscriber) {
+              setNewsletterSubscribers((prev) => {
+                const exists = prev.some((s) => s.id === subscriber.id);
+                return exists
+                  ? prev.map((s) => (s.id === subscriber.id ? subscriber : s))
+                  : [subscriber, ...prev];
+              });
+            }
+            showToast('Thanks for joining the OVAII newsletter!');
+          }}
         />
       )}
 
@@ -2386,7 +2471,17 @@ export default function App() {
         route={route}
         onNavigate={(next) => navigate(next)}
         onOpenCmsLink={handleOpenCmsLink}
-        onSubscribed={() => showToast('Thanks for joining the OVAII newsletter!')}
+        onSubscribed={(_email, subscriber) => {
+          if (subscriber) {
+            setNewsletterSubscribers((prev) => {
+              const exists = prev.some((s) => s.id === subscriber.id);
+              return exists
+                ? prev.map((s) => (s.id === subscriber.id ? subscriber : s))
+                : [subscriber, ...prev];
+            });
+          }
+          showToast('Thanks for joining the OVAII newsletter!');
+        }}
       />
 
       <QuickViewModal

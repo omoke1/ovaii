@@ -3,14 +3,22 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  KeyRound,
   Lock,
   Mail,
+  MapPin,
   MessageCircle,
   RotateCcw,
+  Tag,
   Truck,
 } from 'lucide-react';
 import { INITIAL_COURIERS } from '../data/cmsSeeds';
-import { api, type EmailDeliveryResult } from '../utils/api';
+import {
+  api,
+  setCustomerToken,
+  type CustomerAccountPayload,
+  type EmailDeliveryResult,
+} from '../utils/api';
 import { containerWidthClass, formatMoney } from '../utils/layout';
 import {
   buildMailtoUrl,
@@ -21,6 +29,7 @@ import {
 import type {
   CartItem,
   CourierPartner,
+  CustomerAddress,
   CustomerProfile,
   LookbookItem,
   OrderRecord,
@@ -40,6 +49,11 @@ interface CheckoutPageProps {
   appliedPromo?: { code: string; type: 'percent' | 'fixed'; value: number } | null;
   appliedPromoCode?: string;
   customerProfile?: CustomerProfile;
+  savedAddresses?: CustomerAddress[];
+  isSignedIn?: boolean;
+  onApplyPromo?: (code: string, subtotal: number) => Promise<{ valid: boolean; error?: string }>;
+  onClearPromo?: () => void;
+  onCustomerSignIn?: (payload: CustomerAccountPayload) => void;
   stripeConfigured?: boolean;
   stripeMode?: 'test' | 'live' | 'unconfigured';
   paystackConfigured?: boolean;
@@ -59,6 +73,11 @@ export function CheckoutPage({
   appliedPromo,
   appliedPromoCode,
   customerProfile,
+  savedAddresses = [],
+  isSignedIn = false,
+  onApplyPromo,
+  onClearPromo,
+  onCustomerSignIn,
   stripeConfigured = false,
   stripeMode = 'unconfigured',
   paystackConfigured = false,
@@ -82,12 +101,23 @@ export function CheckoutPage({
   );
   const firstEnabledPayment: 'card' | 'paystack' | 'paypal' | 'bank' = enabledPaymentMethods[0] ?? 'card';
 
-  const [customerName, setCustomerName] = useState(customerProfile?.name ?? '');
+  const defaultSavedAddr =
+    savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0] ?? null;
+
+  const [selectedSavedAddressId, setSelectedSavedAddressId] = useState<string>(
+    defaultSavedAddr?.id ?? ''
+  );
+  const [customerName, setCustomerName] = useState(
+    customerProfile?.name || defaultSavedAddr?.fullName || ''
+  );
   const [email, setEmail] = useState(customerProfile?.email ?? '');
-  const [phone, setPhone] = useState(customerProfile?.phone ?? '');
-  const [address, setAddress] = useState(customerProfile?.address ?? '');
-  const [city, setCity] = useState(customerProfile?.city ?? '');
-  const [postalCode, setPostalCode] = useState(customerProfile?.postalCode ?? '');
+  const [phone, setPhone] = useState(customerProfile?.phone || defaultSavedAddr?.phone || '');
+  const [address, setAddress] = useState(customerProfile?.address || defaultSavedAddr?.street || '');
+  const [city, setCity] = useState(customerProfile?.city || defaultSavedAddr?.city || '');
+  const [postalCode, setPostalCode] = useState(
+    customerProfile?.postalCode || defaultSavedAddr?.postalCode || ''
+  );
+  const [deliveryNotes, setDeliveryNotes] = useState(defaultSavedAddr?.instructions || '');
   const [selectedCourierId, setSelectedCourierId] = useState<string>(defaultCourier?.id ?? '');
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'paystack' | 'paypal' | 'bank'>(firstEnabledPayment);
   const [submitting, setSubmitting] = useState(false);
@@ -97,6 +127,28 @@ export function CheckoutPage({
   const [pendingPaystackOrder, setPendingPaystackOrder] = useState<OrderRecord | null>(null);
   const [verifyingStripe, setVerifyingStripe] = useState(false);
   const [verifyingProvider, setVerifyingProvider] = useState<'Stripe' | 'Paystack'>('Stripe');
+
+  // In-checkout promo state
+  const [promoCodeDraft, setPromoCodeDraft] = useState('');
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoErr, setPromoErr] = useState('');
+  const [promoShakeKey, setPromoShakeKey] = useState(0);
+
+  // Guest post-checkout OTP conversion state
+  const [otpStage, setOtpStage] = useState<'idle' | 'code' | 'verified'>('idle');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpError, setOtpError] = useState('');
+
+  const applySavedAddress = (addr: CustomerAddress) => {
+    setSelectedSavedAddressId(addr.id);
+    if (addr.fullName) setCustomerName(addr.fullName);
+    if (addr.phone) setPhone(addr.phone);
+    setAddress(addr.street);
+    setCity(addr.city);
+    setPostalCode(addr.postalCode ?? '');
+    if (addr.instructions) setDeliveryNotes(addr.instructions);
+  };
 
   useEffect(() => {
     if (enabledPaymentMethods.length > 0 && !enabledPaymentMethods.includes(paymentMethod)) {
@@ -255,6 +307,7 @@ export function CheckoutPage({
           paymentMethod,
           promoCode: promoApplied ? resolvedPromoCode : undefined,
           lookbookIds: matchedLookbook ? [matchedLookbook.id] : undefined,
+          notes: deliveryNotes.trim() || undefined,
           items: detailedItems.map((entry) => ({
             productId: entry.productId,
             colourId: entry.colourId,
@@ -367,6 +420,11 @@ export function CheckoutPage({
               <p>
                 {confirmedOrder.city}, {confirmedOrder.postalCode}
               </p>
+              {confirmedOrder.notes && (
+                <p className="mt-1.5 text-neutral-500 italic">
+                  Note: &ldquo;{confirmedOrder.notes}&rdquo;
+                </p>
+              )}
             </div>
             <div>
               <p className="font-bold uppercase tracking-[0.04em] text-neutral-950 mb-1">
@@ -395,6 +453,112 @@ export function CheckoutPage({
               </p>
             </div>
           </div>
+
+          {!isSignedIn && onCustomerSignIn && otpStage !== 'verified' && (
+            <div className="bg-neutral-50 border border-neutral-300 p-4 sm:p-5 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <KeyRound className="w-4 h-4 text-neutral-950 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-extrabold uppercase tracking-[0.05em] text-neutral-950">
+                      Save &amp; manage this order in your account
+                    </p>
+                    <p className="text-[11px] text-neutral-600 mt-0.5">
+                      Verify <span className="font-semibold text-neutral-900">{confirmedOrder.email}</span> with a 6-digit email code to unlock live tracking, Messages with Customer Care, and self-serve edits before dispatch.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {otpStage === 'idle' ? (
+                <button
+                  type="button"
+                  disabled={otpBusy}
+                  onClick={async () => {
+                    setOtpError('');
+                    setOtpBusy(true);
+                    try {
+                      await api.requestCustomerOtp({
+                        email: confirmedOrder.email,
+                        name: confirmedOrder.customerName,
+                      });
+                      setOtpStage('code');
+                    } catch (err) {
+                      setOtpError(
+                        err instanceof Error ? err.message : 'Unable to send verification code.'
+                      );
+                    } finally {
+                      setOtpBusy(false);
+                    }
+                  }}
+                  className="h-9 px-4 bg-neutral-950 hover:bg-neutral-800 text-white text-[11px] font-extrabold uppercase tracking-[0.06em] disabled:opacity-50 cursor-pointer"
+                >
+                  {otpBusy ? 'Sending code...' : 'Send 6-digit sign-in code'}
+                </button>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const clean = otpCode.replace(/\D/g, '').slice(0, 6);
+                    if (clean.length !== 6) {
+                      setOtpError('Enter the 6-digit code sent to your email.');
+                      return;
+                    }
+                    setOtpError('');
+                    setOtpBusy(true);
+                    try {
+                      const res = await api.verifyCustomerOtp({
+                        email: confirmedOrder.email,
+                        code: clean,
+                        name: confirmedOrder.customerName,
+                      });
+                      setCustomerToken(res.token);
+                      onCustomerSignIn(res);
+                      setOtpStage('verified');
+                    } catch (err) {
+                      setOtpError(err instanceof Error ? err.message : 'Invalid verification code.');
+                    } finally {
+                      setOtpBusy(false);
+                    }
+                  }}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="6-digit code"
+                    className="h-9 w-36 px-3 border border-neutral-400 bg-white text-xs font-mono tracking-[0.2em] focus:border-neutral-950 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={otpBusy || otpCode.length !== 6}
+                    className="h-9 px-4 bg-[#018849] hover:bg-[#006d3a] text-white text-[11px] font-extrabold uppercase tracking-[0.06em] disabled:opacity-50 cursor-pointer"
+                  >
+                    {otpBusy ? 'Verifying...' : 'Verify & Open Account'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOtpStage('idle')}
+                    className="text-[11px] font-semibold text-neutral-600 hover:text-neutral-950 underline underline-offset-4 px-1"
+                  >
+                    Resend
+                  </button>
+                </form>
+              )}
+
+              {otpError && <p className="text-[11px] font-medium text-rose-700">{otpError}</p>}
+            </div>
+          )}
+
+          {isSignedIn && (
+            <div className="bg-[#f4fbf7] border border-[#cde8d8] px-4 py-2.5 flex items-center gap-2 text-xs text-[#0c5d37]">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#018849]" />
+              <span>Linked to your signed-in OVAII account.</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
             <a
@@ -500,9 +664,57 @@ export function CheckoutPage({
           {/* Left Form Column */}
           <div className="lg:col-span-7 space-y-5">
             <section className="bg-white border border-neutral-200 p-6 space-y-4">
-              <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950">
-                1. Delivery Address
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                  1. Delivery Address
+                </h2>
+                {savedAddresses.length > 0 && (
+                  <span className="text-[11px] font-semibold text-neutral-500">
+                    {savedAddresses.length} saved {savedAddresses.length === 1 ? 'address' : 'addresses'}
+                  </span>
+                )}
+              </div>
+
+              {savedAddresses.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {savedAddresses.map((addr) => {
+                    const active = selectedSavedAddressId === addr.id;
+                    return (
+                      <button
+                        key={addr.id}
+                        type="button"
+                        onClick={() => applySavedAddress(addr)}
+                        className={`text-left p-3 border transition-colors cursor-pointer ${
+                          active
+                            ? 'border-neutral-950 bg-neutral-50'
+                            : 'border-neutral-200 hover:border-neutral-400 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-neutral-950 truncate">
+                            <MapPin className="w-3.5 h-3.5 shrink-0" />
+                            {addr.fullName}
+                          </span>
+                          {addr.isDefault && (
+                            <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 bg-neutral-950 text-white shrink-0">
+                              Default
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-neutral-700 truncate mt-1">
+                          {addr.street}
+                        </p>
+                        <p className="text-[10px] text-neutral-500 truncate">
+                          {addr.city}
+                          {addr.state ? `, ${addr.state}` : ''}
+                          {addr.postalCode ? ` · ${addr.postalCode}` : ''}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="block sm:col-span-2">
                   <span className="text-xs font-bold uppercase text-neutral-700">Full name</span>
@@ -585,6 +797,19 @@ export function CheckoutPage({
                     onChange={(e) => setPostalCode(e.target.value)}
                     placeholder="Postal / ZIP code"
                     className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm uppercase focus:outline-none focus:border-neutral-950"
+                  />
+                </label>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-bold uppercase text-neutral-700">
+                    Delivery / Gift Note (optional)
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={deliveryNotes}
+                    onChange={(e) => setDeliveryNotes(e.target.value)}
+                    placeholder="Gate code, concierge instructions, or gift message..."
+                    className="mt-1 w-full h-11 px-3 border border-neutral-300 text-sm focus:outline-none focus:border-neutral-950"
                   />
                 </label>
               </div>
@@ -774,6 +999,97 @@ export function CheckoutPage({
                 </div>
               ))}
             </div>
+
+            {onApplyPromo && (
+              <div className="border-t border-neutral-200 pt-4 space-y-2">
+                {promoApplied ? (
+                  <div className="flex items-center justify-between gap-2 bg-neutral-50 border border-neutral-200 px-3 py-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-[#018849]">
+                      <Tag className="w-3.5 h-3.5 shrink-0" />
+                      Promo {resolvedPromoCode} applied
+                    </span>
+                    {onClearPromo && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClearPromo();
+                          setPromoCodeDraft('');
+                          setPromoErr('');
+                        }}
+                        className="text-[11px] font-semibold text-neutral-500 hover:text-neutral-950 underline underline-offset-2 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    key={promoShakeKey > 0 ? `chk-promo-${promoShakeKey}` : 'chk-promo-init'}
+                    className={`space-y-1.5 ${promoShakeKey > 0 && promoErr ? 'anim-shake' : ''}`}
+                  >
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={promoCodeDraft}
+                        onChange={(e) => setPromoCodeDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void (async () => {
+                              if (!promoCodeDraft.trim() || promoBusy) return;
+                              setPromoErr('');
+                              setPromoBusy(true);
+                              try {
+                                const res = await onApplyPromo(promoCodeDraft, subtotal);
+                                if (!res.valid) {
+                                  setPromoErr(res.error || 'Invalid or inactive promo code.');
+                                  setPromoShakeKey((k) => k + 1);
+                                }
+                              } catch (err) {
+                                setPromoErr(
+                                  err instanceof Error ? err.message : 'Unable to verify promo code.'
+                                );
+                                setPromoShakeKey((k) => k + 1);
+                              } finally {
+                                setPromoBusy(false);
+                              }
+                            })();
+                          }
+                        }}
+                        placeholder={`Promo code (${settings.promoCode})`}
+                        className="flex-1 h-9 px-3 border border-neutral-300 text-xs uppercase font-medium focus:outline-none focus:border-neutral-950"
+                      />
+                      <button
+                        type="button"
+                        disabled={promoBusy || !promoCodeDraft.trim()}
+                        onClick={async () => {
+                          setPromoErr('');
+                          setPromoBusy(true);
+                          try {
+                            const res = await onApplyPromo(promoCodeDraft, subtotal);
+                            if (!res.valid) {
+                              setPromoErr(res.error || 'Invalid or inactive promo code.');
+                              setPromoShakeKey((k) => k + 1);
+                            }
+                          } catch (err) {
+                            setPromoErr(
+                              err instanceof Error ? err.message : 'Unable to verify promo code.'
+                            );
+                            setPromoShakeKey((k) => k + 1);
+                          } finally {
+                            setPromoBusy(false);
+                          }
+                        }}
+                        className="h-9 px-3.5 bg-neutral-950 hover:bg-neutral-800 text-white text-[11px] font-extrabold uppercase tracking-[0.06em] disabled:opacity-50 cursor-pointer"
+                      >
+                        {promoBusy ? '...' : 'Apply'}
+                      </button>
+                    </div>
+                    {promoErr && <p className="text-[11px] font-medium text-[#d01345]">{promoErr}</p>}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="border-t border-neutral-200 pt-4 space-y-2 text-sm tabular-nums">
               <div className="flex justify-between text-neutral-700">

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -54,9 +54,11 @@ import {
   formatMoney,
   getOrderStatusBadgeClass,
   normalizeOrderStatus,
+  normalizeTeamRole,
   ORDER_STATUSES,
   type OrderStatus,
   type ProductStatus,
+  ROLE_ACCESS_MAP,
 } from '../utils/layout';
 import {
   buildMailtoUrl,
@@ -217,6 +219,14 @@ interface AdminDashboardProps {
   exitPopupConfig?: ExitPopupConfig;
   newsletterSubscribers?: NewsletterSubscriber[];
   onSaveExitPopupConfig?: (next: ExitPopupConfig) => Promise<void>;
+  onAddNewsletterSubscriber?: (
+    email: string,
+    source?: 'footer' | 'exit_popup'
+  ) => Promise<void>;
+  onToggleNewsletterSubscriber?: (
+    id: string,
+    status: 'Active' | 'Unsubscribed'
+  ) => Promise<void>;
   onDeleteNewsletterSubscriber?: (id: string) => Promise<void>;
   lookbooks?: LookbookItem[];
   onLookbooksChange?: (next: LookbookItem[]) => void;
@@ -350,6 +360,8 @@ export function AdminDashboard({
   exitPopupConfig = DEFAULT_EXIT_POPUP_CONFIG,
   newsletterSubscribers = [],
   onSaveExitPopupConfig = async () => {},
+  onAddNewsletterSubscriber,
+  onToggleNewsletterSubscriber,
   onDeleteNewsletterSubscriber = async () => {},
   lookbooks = [],
   onLookbooksChange = () => {},
@@ -364,6 +376,46 @@ export function AdminDashboard({
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [salesPeriod, setSalesPeriod] = useState<SalesChartPeriod>('daily');
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [quickSearchQuery, setQuickSearchQuery] = useState('');
+
+  const currentTeamRole = normalizeTeamRole(adminSession?.role ?? 'Admin');
+  const allowedSections = useMemo(
+    () => new Set(ROLE_ACCESS_MAP[currentTeamRole].sections),
+    [currentTeamRole]
+  );
+
+  const filteredSidebarGroups = useMemo(
+    () =>
+      SIDEBAR_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => allowedSections.has(item.id)),
+      })).filter((group) => group.items.length > 0),
+    [allowedSections]
+  );
+
+  useEffect(() => {
+    if (!allowedSections.has(section)) {
+      setSection(
+        allowedSections.has('overview')
+          ? 'overview'
+          : (Array.from(allowedSections)[0] ?? 'overview')
+      );
+    }
+  }, [allowedSections, section]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setQuickSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const safeAnalytics = analytics ?? {
     visitors: 0,
@@ -1103,7 +1155,7 @@ export function AdminDashboard({
       </div>
 
       <nav className={`flex-1 overflow-y-auto ${collapsed ? 'p-2 space-y-3' : 'p-3 space-y-5'}`}>
-        {SIDEBAR_GROUPS.map((group) => (
+        {filteredSidebarGroups.map((group) => (
           <div key={group.label}>
             {!collapsed && (
               <p className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.12em] text-neutral-400">
@@ -1170,9 +1222,14 @@ export function AdminDashboard({
 
       <div className={`border-t border-neutral-200 space-y-2.5 ${collapsed ? 'p-2' : 'p-4'}`}>
         {!collapsed && adminSession && (
-          <div className="px-2 py-2 bg-neutral-50 border border-neutral-200 text-xs">
+          <div className="px-2.5 py-2 bg-neutral-50 border border-neutral-200 text-xs">
             <p className="font-extrabold text-neutral-950 truncate">{adminSession.name}</p>
-            <p className="text-[11px] text-neutral-500 truncate">{adminSession.role}</p>
+            <p className="text-[11px] font-semibold text-neutral-600 truncate">
+              {currentTeamRole}
+            </p>
+            <p className="text-[10px] text-neutral-400 mt-0.5 leading-snug">
+              {ROLE_ACCESS_MAP[currentTeamRole].summary}
+            </p>
           </div>
         )}
         {!collapsed && (
@@ -1292,6 +1349,17 @@ export function AdminDashboard({
                     {savedToast}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setQuickSearchOpen(true)}
+                  className="h-9 px-3 bg-white border border-neutral-300 hover:border-neutral-950 text-xs font-bold whitespace-nowrap inline-flex items-center gap-2"
+                >
+                  <Search className="w-3.5 h-3.5 text-neutral-600" />
+                  <span className="hidden sm:inline">Quick Search</span>
+                  <kbd className="hidden md:inline-block px-1.5 py-0.5 text-[10px] font-mono bg-neutral-100 border border-neutral-300 text-neutral-600">
+                    ⌘K
+                  </kbd>
+                </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('home')}
@@ -3193,7 +3261,12 @@ export function AdminDashboard({
                       { id: 'email', label: 'C. Email campaigns' },
                       { id: 'abandoned', label: 'D. Abandoned carts' },
                       { id: 'ads', label: 'E. Ad tracking' },
-                      { id: 'exit_popup', label: 'F. Exit popup & newsletter' },
+                      {
+                        id: 'exit_popup',
+                        label: `F. Newsletter & Exit Popup${
+                          newsletterSubscribers.length > 0 ? ` (${newsletterSubscribers.length})` : ''
+                        }`,
+                      },
                     ] as const
                   ).map((t) => (
                     <button
@@ -3740,8 +3813,12 @@ export function AdminDashboard({
                   <AdminExitPopupNewsletter
                     config={exitPopupConfig}
                     subscribers={newsletterSubscribers}
+                    footerNewsletterEnabled={footerConfig?.newsletter?.enabled ?? true}
                     onSaveConfig={onSaveExitPopupConfig}
+                    onAddSubscriber={onAddNewsletterSubscriber}
+                    onToggleSubscriberStatus={onToggleNewsletterSubscriber}
                     onDeleteSubscriber={onDeleteNewsletterSubscriber}
+                    onOpenFooterNewsletter={() => setSection('pages')}
                     flashSaved={flashSaved}
                   />
                 )}
@@ -5085,6 +5162,15 @@ export function AdminDashboard({
               </div>
             </div>
 
+            {selectedOrder.notes && (
+              <div className="bg-neutral-50 border border-neutral-200 px-3.5 py-2.5 text-xs">
+                <span className="font-extrabold uppercase tracking-[0.04em] text-neutral-500 mr-2">
+                  Customer note:
+                </span>
+                <span className="text-neutral-900">{selectedOrder.notes}</span>
+              </div>
+            )}
+
             {(() => {
               const activeCouriers = couriers.filter((c) => c.active);
               const matchedCourier =
@@ -5627,6 +5713,279 @@ export function AdminDashboard({
           flashSaved(summary);
         }}
       />
+
+      {/* ================= GLOBAL ADMIN QUICK SEARCH (Cmd/Ctrl + K) ================= */}
+      {quickSearchOpen &&
+        (() => {
+          const q = quickSearchQuery.trim().toLowerCase();
+          const sectionMatches = filteredSidebarGroups
+            .flatMap((g) => g.items)
+            .filter(
+              (item) =>
+                !q ||
+                item.label.toLowerCase().includes(q) ||
+                item.id.toLowerCase().includes(q)
+            )
+            .slice(0, 6);
+
+          const orderMatches = allowedSections.has('orders')
+            ? orders
+                .filter(
+                  (o) =>
+                    !q ||
+                    `${o.orderNumber} ${o.customerName} ${o.email} ${o.trackingNumber ?? ''}`
+                      .toLowerCase()
+                      .includes(q)
+                )
+                .slice(0, 5)
+            : [];
+
+          const productMatches = allowedSections.has('products')
+            ? products
+                .filter(
+                  (p) =>
+                    !q ||
+                    `${p.title} ${p.brand} ${p.sku ?? ''} ${p.category}`
+                      .toLowerCase()
+                      .includes(q)
+                )
+                .slice(0, 5)
+            : [];
+
+          const customerMatches = allowedSections.has('customers')
+            ? users
+                .filter(
+                  (u) =>
+                    !q || `${u.name} ${u.email} ${u.phone ?? ''}`.toLowerCase().includes(q)
+                )
+                .slice(0, 5)
+            : [];
+
+          const supportMatches = allowedSections.has('support')
+            ? supportInquiries
+                .filter(
+                  (inq) =>
+                    !q ||
+                    `${inq.subject} ${inq.customerName} ${inq.email} ${inq.orderNumber ?? ''}`
+                      .toLowerCase()
+                      .includes(q)
+                )
+                .slice(0, 5)
+            : [];
+
+          const hasAnyResult =
+            sectionMatches.length > 0 ||
+            orderMatches.length > 0 ||
+            productMatches.length > 0 ||
+            customerMatches.length > 0 ||
+            supportMatches.length > 0;
+
+          return (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Admin quick search"
+              className="fixed inset-0 z-50 bg-black/55 flex items-start justify-center pt-14 sm:pt-20 px-4 anim-backdrop"
+              onClick={() => setQuickSearchOpen(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-xl bg-white border border-neutral-950 shadow-2xl overflow-hidden anim-modal"
+              >
+                <div className="flex items-center gap-3 px-4 py-3 border-b border-neutral-200">
+                  <Search className="w-4 h-4 text-neutral-500 shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={quickSearchQuery}
+                    onChange={(e) => setQuickSearchQuery(e.target.value)}
+                    placeholder="Jump to workspace section, order #, SKU, customer, or support..."
+                    className="flex-1 text-sm text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setQuickSearchOpen(false)}
+                    className="px-2 py-1 text-[10px] font-mono font-bold border border-neutral-300 text-neutral-600 hover:border-neutral-950"
+                  >
+                    ESC
+                  </button>
+                </div>
+
+                <div className="max-h-[65vh] overflow-y-auto divide-y divide-neutral-200 text-xs">
+                  {!hasAnyResult && (
+                    <div className="p-8 text-center text-neutral-500">
+                      No matching sections, orders, products, customers, or tickets for &ldquo;
+                      {quickSearchQuery}&rdquo;.
+                    </div>
+                  )}
+
+                  {sectionMatches.length > 0 && (
+                    <div className="p-3 space-y-1">
+                      <p className="px-2 text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-400">
+                        Sections ({currentTeamRole})
+                      </p>
+                      {sectionMatches.map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSection(item.id);
+                              setQuickSearchOpen(false);
+                            }}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 text-left hover:bg-neutral-100 font-bold text-neutral-900"
+                          >
+                            <Icon className="w-3.5 h-3.5 text-neutral-500" />
+                            <span>{item.id === 'collections' ? 'Collections & Categories' : item.label}</span>
+                          </button>
+                        );
+                      })}
+                      {allowedSections.has('marketing') &&
+                        (!q ||
+                          'newsletter exit popup subscribe'.includes(q) ||
+                          q.includes('newsletter') ||
+                          q.includes('popup')) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSection('marketing');
+                              setMktTab('exit_popup');
+                              setQuickSearchOpen(false);
+                            }}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 text-left hover:bg-neutral-100 font-bold text-neutral-900"
+                          >
+                            <Mail className="w-3.5 h-3.5 text-neutral-500" />
+                            <span>Newsletter &amp; Exit-Intent Popup</span>
+                          </button>
+                        )}
+                    </div>
+                  )}
+
+                  {orderMatches.length > 0 && (
+                    <div className="p-3 space-y-1">
+                      <p className="px-2 text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-400">
+                        Orders
+                      </p>
+                      {orderMatches.map((o) => (
+                        <button
+                          key={o.orderNumber}
+                          type="button"
+                          onClick={() => {
+                            setSection('orders');
+                            setOrdersTab('orders');
+                            setSelectedOrderNum(o.orderNumber);
+                            setQuickSearchOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-2 text-left hover:bg-neutral-100"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-extrabold text-neutral-950 truncate">
+                              #{o.orderNumber} · {o.customerName}
+                            </p>
+                            <p className="text-[11px] text-neutral-500 truncate">{o.email}</p>
+                          </div>
+                          <span className="font-bold text-neutral-900 tabular-nums shrink-0">
+                            {formatMoney(o.total, settings.currency)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {productMatches.length > 0 && (
+                    <div className="p-3 space-y-1">
+                      <p className="px-2 text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-400">
+                        Products
+                      </p>
+                      {productMatches.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setSection('products');
+                            setProductQuery(p.title);
+                            setProductPage(1);
+                            setQuickSearchOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-2 text-left hover:bg-neutral-100"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-neutral-950 truncate">{p.title}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {p.brand} · {p.sku || p.id}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-semibold text-neutral-700 tabular-nums shrink-0">
+                            {p.stock} left
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {customerMatches.length > 0 && (
+                    <div className="p-3 space-y-1">
+                      <p className="px-2 text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-400">
+                        Customers
+                      </p>
+                      {customerMatches.map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => {
+                            setSection('customers');
+                            setCustomerQuery(u.email || u.name);
+                            setCustomerPage(1);
+                            setQuickSearchOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-2 text-left hover:bg-neutral-100"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-neutral-950 truncate">{u.name}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">{u.email}</p>
+                          </div>
+                          <span className="text-[11px] font-bold text-neutral-700 tabular-nums shrink-0">
+                            {u.ordersCount} orders
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {supportMatches.length > 0 && (
+                    <div className="p-3 space-y-1">
+                      <p className="px-2 text-[10px] font-extrabold uppercase tracking-[0.1em] text-neutral-400">
+                        Support Inbox
+                      </p>
+                      {supportMatches.map((inq) => (
+                        <button
+                          key={inq.id}
+                          type="button"
+                          onClick={() => {
+                            setSection('support');
+                            setQuickSearchOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-3 px-2.5 py-2 text-left hover:bg-neutral-100"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-neutral-950 truncate">{inq.subject}</p>
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {inq.customerName} · {inq.email}
+                            </p>
+                          </div>
+                          <span className="px-1.5 py-0.5 text-[10px] font-extrabold uppercase bg-neutral-100 text-neutral-800 shrink-0">
+                            {inq.status}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 }

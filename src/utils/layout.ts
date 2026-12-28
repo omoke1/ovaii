@@ -138,16 +138,16 @@ export const ROLE_ACCESS_MAP: Record<TeamRole, { summary: string; sections: Admi
     sections: ['overview', 'orders', 'products', 'collections', 'lookbooks', 'brands', 'blog', 'emails', 'support', 'customers', 'marketing', 'analytics'],
   },
   'Inventory Manager': {
-    summary: 'Products, collections, lookbooks, brands and stock',
-    sections: ['overview', 'products', 'collections', 'lookbooks', 'brands'],
+    summary: 'Products, collections, lookbooks, brands, support and stock',
+    sections: ['overview', 'products', 'collections', 'lookbooks', 'brands', 'support'],
   },
   'Order Manager': {
     summary: 'Orders, shipping, fulfillment, support inbox and customer email templates',
     sections: ['overview', 'orders', 'support', 'emails', 'customers'],
   },
   'Marketing Manager': {
-    summary: 'Lookbooks, blog, SEO, email templates, marketing, campaigns and analytics',
-    sections: ['overview', 'lookbooks', 'blog', 'emails', 'marketing', 'analytics'],
+    summary: 'Lookbooks, blog, SEO, email templates, marketing, campaigns, support and analytics',
+    sections: ['overview', 'lookbooks', 'blog', 'emails', 'marketing', 'support', 'analytics'],
   },
 };
 

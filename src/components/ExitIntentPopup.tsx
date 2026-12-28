@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Mail, X } from 'lucide-react';
-import type { CmsLinkType, ExitPopupConfig, RoutePath } from '../types';
+import type { CmsLinkType, ExitPopupConfig, NewsletterSubscriber, RoutePath } from '../types';
 import { api } from '../utils/api';
 import { OvaiiSpinner } from './OvaiiSpinner';
 
@@ -12,7 +12,7 @@ interface ExitIntentPopupProps {
   route: RoutePath;
   onNavigate: (route: RoutePath) => void;
   onOpenCmsLink?: (linkType: CmsLinkType, target: string) => void;
-  onSubscribed?: (email: string) => void;
+  onSubscribed?: (email: string, subscriber?: NewsletterSubscriber) => void;
 }
 
 export function ExitIntentPopup({
@@ -29,21 +29,23 @@ export function ExitIntentPopup({
   const [error, setError] = useState<string | null>(null);
   const [subscribedState, setSubscribedState] = useState<'idle' | 'done' | 'already'>('idle');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [imageBroken, setImageBroken] = useState(false);
 
-  const readyAtRef = useRef<number>(Date.now() + Math.max(0, config.delaySeconds) * 1000);
+  const mountedAtRef = useRef<number>(Date.now());
   const triggeredInSessionRef = useRef<boolean>(false);
   const maxScrollYRef = useRef<number>(0);
-  const lastScrollYRef = useRef<number>(0);
+  const lastMouseYRef = useRef<number | null>(null);
 
   useEffect(() => {
-    readyAtRef.current = Date.now() + Math.max(0, config.delaySeconds) * 1000;
-  }, [config.delaySeconds]);
+    setImageBroken(false);
+  }, [config.imageUrl, open]);
 
   const canAutoTrigger = useCallback((): boolean => {
     if (!config.enabled) return false;
     if (triggeredInSessionRef.current) return false;
     if (route === 'admin' || route === 'checkout') return false;
-    if (Date.now() < readyAtRef.current) return false;
+    const minReadyAt = mountedAtRef.current + Math.max(0, config.delaySeconds) * 1000;
+    if (Date.now() < minReadyAt) return false;
 
     try {
       if (config.hideForSubscribed && localStorage.getItem(SUBSCRIBED_STORAGE_KEY) === '1') {
@@ -56,7 +58,7 @@ export function ExitIntentPopup({
       }
     } catch {}
     return true;
-  }, [config.enabled, config.hideForSubscribed, config.frequencyHours, route]);
+  }, [config.enabled, config.delaySeconds, config.hideForSubscribed, config.frequencyHours, route]);
 
   const triggerPopup = useCallback(() => {
     if (!canAutoTrigger()) return;
@@ -67,7 +69,7 @@ export function ExitIntentPopup({
     setOpen(true);
   }, [canAutoTrigger]);
 
-  // Listen for Admin live preview event
+  // Listen for Admin live preview & cooldown reset events
   useEffect(() => {
     const onPreview = () => {
       setIsPreview(true);
@@ -75,35 +77,74 @@ export function ExitIntentPopup({
       setError(null);
       setOpen(true);
     };
+    const onResetSession = () => {
+      triggeredInSessionRef.current = false;
+      mountedAtRef.current = Date.now() - Math.max(0, config.delaySeconds) * 1000;
+      maxScrollYRef.current = 0;
+      try {
+        localStorage.removeItem(DISMISS_STORAGE_KEY);
+        localStorage.removeItem(SUBSCRIBED_STORAGE_KEY);
+      } catch {}
+    };
     window.addEventListener('ovaii:preview-exit-popup', onPreview);
-    return () => window.removeEventListener('ovaii:preview-exit-popup', onPreview);
-  }, []);
+    window.addEventListener('ovaii:reset-exit-popup-session', onResetSession);
+    return () => {
+      window.removeEventListener('ovaii:preview-exit-popup', onPreview);
+      window.removeEventListener('ovaii:reset-exit-popup-session', onResetSession);
+    };
+  }, [config.delaySeconds]);
 
-  // Desktop mouseleave exit-intent detection
+  // Desktop exit-intent detection (top-edge mouseleave, mouseout, & rapid upward move toward tabs/address bar)
   useEffect(() => {
     if (!config.enabled) return;
+
     const handleMouseLeave = (e: MouseEvent) => {
-      if (e.clientY <= 12 && !e.relatedTarget) {
+      if (e.clientY <= 48 && !e.relatedTarget) {
         triggerPopup();
       }
     };
+
+    const handleMouseOut = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isRootBoundary =
+        target === document.documentElement || target === document.body || !e.relatedTarget;
+      if (!e.relatedTarget && isRootBoundary && e.clientY <= 48) {
+        triggerPopup();
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const prevY = lastMouseYRef.current;
+      lastMouseYRef.current = e.clientY;
+      if (prevY !== null && prevY > 36 && e.clientY <= 6 && prevY - e.clientY >= 8) {
+        triggerPopup();
+      }
+    };
+
     document.addEventListener('mouseleave', handleMouseLeave);
-    return () => document.removeEventListener('mouseleave', handleMouseLeave);
+    document.documentElement.addEventListener('mouseleave', handleMouseLeave);
+    document.addEventListener('mouseout', handleMouseOut);
+    document.addEventListener('mousemove', handleMouseMove, { passive: true });
+    return () => {
+      document.removeEventListener('mouseleave', handleMouseLeave);
+      document.documentElement.removeEventListener('mouseleave', handleMouseLeave);
+      document.removeEventListener('mouseout', handleMouseOut);
+      document.removeEventListener('mousemove', handleMouseMove);
+    };
   }, [config.enabled, triggerPopup]);
 
-  // Mobile / touch exit intent: rapid scroll back toward top after scrolling down, or returning after hiding tab
+  // Mobile & tab-switch exit intent: scrolling back up toward top bar after browsing, or returning after hiding tab
   useEffect(() => {
     if (!config.enabled || !config.enableMobileTrigger) return;
     let hiddenAt = 0;
 
     const handleScroll = () => {
       const y = window.scrollY || 0;
-      if (y > maxScrollYRef.current) maxScrollYRef.current = y;
-      const delta = lastScrollYRef.current - y;
-      if (maxScrollYRef.current > 480 && y < 140 && delta > 70) {
+      if (y > maxScrollYRef.current) {
+        maxScrollYRef.current = y;
+      } else if (maxScrollYRef.current >= 320 && maxScrollYRef.current - y >= 180 && y <= 220) {
         triggerPopup();
       }
-      lastScrollYRef.current = y;
     };
 
     const handleVisibility = () => {
@@ -111,7 +152,7 @@ export function ExitIntentPopup({
         hiddenAt = Date.now();
       } else if (document.visibilityState === 'visible' && hiddenAt > 0) {
         const awayMs = Date.now() - hiddenAt;
-        if (awayMs > 12000) {
+        if (awayMs >= 8000) {
           triggerPopup();
         }
         hiddenAt = 0;
@@ -182,7 +223,7 @@ export function ExitIntentPopup({
       } catch {}
       setSubscribedState(res.alreadySubscribed ? 'already' : 'done');
       setEmail('');
-      onSubscribed?.(cleaned);
+      onSubscribed?.(cleaned, res.subscriber);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save your email right now.');
     } finally {
@@ -207,7 +248,7 @@ export function ExitIntentPopup({
 
   if (!open) return null;
 
-  const hasImage = Boolean(config.imageUrl?.trim());
+  const hasImage = Boolean(config.imageUrl?.trim()) && !imageBroken;
   const accent = config.accentColor?.trim() || '#018849';
 
   return (
@@ -244,6 +285,7 @@ export function ExitIntentPopup({
             <img
               src={config.imageUrl}
               alt=""
+              onError={() => setImageBroken(true)}
               className="w-full h-full object-cover object-top"
             />
           </div>

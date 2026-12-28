@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Check, Mail } from 'lucide-react';
 import { DEFAULT_FOOTER_CONFIG, DEFAULT_FOOTER_NEWSLETTER } from '../data/cmsSeeds';
-import type { CmsLinkType, FooterConfig, RoutePath, StoreSettings } from '../types';
+import type { CmsLinkType, FooterConfig, NewsletterSubscriber, RoutePath, StoreSettings } from '../types';
 import { api } from '../utils/api';
 import { OvaiiSpinner } from './OvaiiSpinner';
 
@@ -10,7 +10,7 @@ interface FooterProps {
   settings?: StoreSettings;
   onNavigate: (route: RoutePath) => void;
   onOpenCmsLink?: (linkType: CmsLinkType, target: string) => void;
-  onNewsletterSubscribed?: (email: string) => void;
+  onNewsletterSubscribed?: (email: string, subscriber?: NewsletterSubscriber) => void;
 }
 
 export function Footer({
@@ -60,7 +60,7 @@ export function Footer({
       } catch {}
       setStatus(res.alreadySubscribed ? 'already' : 'subscribed');
       setEmail('');
-      onNewsletterSubscribed?.(cleaned);
+      onNewsletterSubscribed?.(cleaned, res.subscriber);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to subscribe right now.');
     } finally {

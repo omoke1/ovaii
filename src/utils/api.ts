@@ -428,6 +428,21 @@ export const api = {
       { method: 'POST', body: reqBody, auth: 'customer' }
     ),
 
+  updateCustomerOrderAddress: (
+    orderNumber: string,
+    patch: { address: string; city: string; postalCode: string; notes?: string }
+  ) =>
+    apiRequest<{ order: OrderRecord }>(
+      `/api/account/orders/${encodeURIComponent(orderNumber)}/address`,
+      { method: 'PATCH', body: patch, auth: 'customer' }
+    ),
+
+  cancelCustomerOrder: (orderNumber: string, reason?: string) =>
+    apiRequest<{ order: OrderRecord; notifications: CustomerNotification[] }>(
+      `/api/account/orders/${encodeURIComponent(orderNumber)}/cancel`,
+      { method: 'POST', body: { reason }, auth: 'customer' }
+    ),
+
   markCustomerNotificationRead: (id?: string) =>
     apiRequest<{ notifications: CustomerNotification[] }>('/api/account/notifications/read', {
       method: 'POST',
@@ -797,6 +812,23 @@ export const api = {
       body: config,
       auth: 'admin',
     }),
+
+  addNewsletterSubscriber: (payload: { email: string; source?: 'footer' | 'exit_popup' }) =>
+    apiRequest<{ subscriber: NewsletterSubscriber }>('/api/admin/newsletter', {
+      method: 'POST',
+      body: payload,
+      auth: 'admin',
+    }),
+
+  updateNewsletterSubscriberStatus: (id: string, status: 'Active' | 'Unsubscribed') =>
+    apiRequest<{ subscriber: NewsletterSubscriber }>(
+      `/api/admin/newsletter/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: { status },
+        auth: 'admin',
+      }
+    ),
 
   deleteNewsletterSubscriber: (id: string) =>
     apiRequest<{ ok: boolean }>(`/api/admin/newsletter/${encodeURIComponent(id)}`, {
