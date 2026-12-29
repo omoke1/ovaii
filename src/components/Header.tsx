@@ -511,7 +511,8 @@ export function Header({
 }: HeaderProps) {
   const miniBagRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
-  const currencyMenuRef = useRef<HTMLDivElement>(null);
+  const mobileCurrencyMenuRef = useRef<HTMLDivElement>(null);
+  const desktopCurrencyMenuRef = useRef<HTMLDivElement>(null);
   const searchWrapRef = useRef<HTMLFormElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
   const [openMenu, setOpenMenu] = useState<string | null>(null);
@@ -578,7 +579,11 @@ export function Header({
       if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
       }
-      if (currencyMenuOpen && currencyMenuRef.current && !currencyMenuRef.current.contains(e.target as Node)) {
+      if (
+        currencyMenuOpen &&
+        !mobileCurrencyMenuRef.current?.contains(e.target as Node) &&
+        !desktopCurrencyMenuRef.current?.contains(e.target as Node)
+      ) {
         setCurrencyMenuOpen(false);
       }
       if (searchDropdownOpen && searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
@@ -748,56 +753,105 @@ export function Header({
   return (
     <>
       <div className="sticky top-0 z-40" onMouseLeave={() => setOpenMenu(null)}>
-      {/* Mobile Top Utility Strip (Currency selector + Notice) */}
-      <div className="bg-white border-b border-neutral-200 text-[11px] text-neutral-700 md:hidden px-4 py-2 flex items-center justify-between gap-3">
-        <p className="text-[11px] text-neutral-600 font-medium truncate">
-          {topUtilityBar.leftNotice}
-        </p>
-        <div className="relative shrink-0" ref={currencyMenuRef}>
-          <button
-            type="button"
-            onClick={() => setCurrencyMenuOpen((o) => !o)}
-            aria-label="Change shipping region and currency"
-            aria-expanded={currencyMenuOpen}
-            className="h-7 px-2.5 bg-neutral-100 hover:bg-neutral-200 border border-neutral-300 rounded-sm flex items-center gap-1.5 text-[11px] font-bold text-neutral-900 transition-colors"
-          >
-            <span className="text-sm leading-none" aria-hidden="true">
-              {activeCurrencyBadge.flag}
-            </span>
-            <span>{activeCurrencyBadge.code}</span>
-            <ChevronDown className="w-3 h-3 text-neutral-500" />
-          </button>
-
-          {currencyMenuOpen && (
-            <div className="absolute right-0 top-[calc(100%+4px)] w-52 bg-white border border-neutral-200 shadow-xl z-50 py-1">
-              <p className="px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.06em] text-neutral-400">
-                Region &amp; Currency
+      {/* Mobile Top Utility Strip (Notice + Download App + Links + Currency selector) */}
+      {topUtilityBar.enabled && (
+        <div className="bg-white border-b border-neutral-200 text-[11px] text-neutral-700 md:hidden">
+          {topUtilityBar.leftNotice && (
+            <div className="bg-neutral-50 border-b border-neutral-200 px-3 py-1 text-center">
+              <p className="text-[10.5px] leading-tight text-neutral-600 font-medium truncate">
+                {topUtilityBar.leftNotice}
               </p>
-              {CURRENCY_BADGES.map((c) => (
-                <button
-                  key={c.code}
-                  type="button"
-                  onClick={() => {
-                    onCurrencyChange?.(c.code);
-                    setCurrencyMenuOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between hover:bg-neutral-100 ${
-                    c.code === settings.currency
-                      ? 'font-extrabold text-neutral-950 bg-neutral-50'
-                      : 'font-medium text-neutral-700'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <span>{c.flag}</span>
-                    <span>{c.label}</span>
-                  </span>
-                  {c.code === settings.currency && <span className="text-[#018849] font-bold">✓</span>}
-                </button>
-              ))}
             </div>
           )}
+          <div className="h-[34px] flex items-stretch justify-between">
+            <div className="flex-1 min-w-0 flex items-stretch overflow-x-auto no-scrollbar">
+              {topUtilityBar.highlightEnabled &&
+                topUtilityBar.highlightLabel &&
+                !(
+                  topUtilityBar.highlightAction === 'app-modal' &&
+                  settings.enablePwaBanner === false
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleUtilityAction(topUtilityBar.highlightAction, topUtilityBar.highlightTarget)
+                    }
+                    className={`h-full px-3 text-white text-[11px] font-bold tracking-[0.01em] transition-colors whitespace-nowrap shrink-0 flex items-center ${
+                      TOP_BAR_BG_CLASSES[topUtilityBar.highlightBg] ?? 'bg-[#0b2f76] hover:bg-[#08245c]'
+                    }`}
+                  >
+                    {topUtilityBar.highlightLabel}
+                  </button>
+                )}
+
+              {topUtilityBar.links
+                .filter((item) => item.active && item.label.trim())
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleUtilityAction(item.linkType, item.target)}
+                    className="h-full px-3 border-l border-neutral-200 text-[11px] font-medium text-neutral-700 hover:text-neutral-950 active:bg-neutral-100 transition-colors whitespace-nowrap shrink-0 flex items-center"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+            </div>
+
+            {topUtilityBar.showCurrencySelector && (
+              <div
+                className="relative shrink-0 h-full border-l border-neutral-200 bg-white z-[60]"
+                ref={mobileCurrencyMenuRef}
+              >
+                <button
+                  type="button"
+                  onClick={() => setCurrencyMenuOpen((o) => !o)}
+                  aria-label="Change shipping region and currency"
+                  aria-expanded={currencyMenuOpen}
+                  className="h-full px-2.5 flex items-center gap-1.5 text-[11px] font-bold text-neutral-900 active:bg-neutral-100 transition-colors whitespace-nowrap"
+                >
+                  <span className="text-sm leading-none" aria-hidden="true">
+                    {activeCurrencyBadge.flag}
+                  </span>
+                  <span>{activeCurrencyBadge.code}</span>
+                  <ChevronDown className="w-3 h-3 text-neutral-500" />
+                </button>
+
+                {currencyMenuOpen && (
+                  <div className="absolute right-0 top-[calc(100%+2px)] w-52 bg-white border border-neutral-200 shadow-xl z-[70] py-1">
+                    <p className="px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.06em] text-neutral-400">
+                      Region &amp; Currency
+                    </p>
+                    {CURRENCY_BADGES.map((c) => (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => {
+                          onCurrencyChange?.(c.code);
+                          setCurrencyMenuOpen(false);
+                        }}
+                        className={`w-full px-3 py-2.5 text-left text-xs flex items-center justify-between hover:bg-neutral-100 active:bg-neutral-200 ${
+                          c.code === settings.currency
+                            ? 'font-extrabold text-neutral-950 bg-neutral-50'
+                            : 'font-medium text-neutral-700'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <span>{c.flag}</span>
+                          <span>{c.label}</span>
+                        </span>
+                        {c.code === settings.currency && (
+                          <span className="text-[#018849] font-bold">✓</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Tier 0: Slim White Top Utility Strip (Admin Controlled) */}
       {topUtilityBar.enabled && (
@@ -845,7 +899,7 @@ export function Header({
                 ))}
 
               {topUtilityBar.showCurrencySelector && (
-                <div className="relative h-full border-l border-neutral-200" ref={currencyMenuRef}>
+                <div className="relative h-full border-l border-neutral-200" ref={desktopCurrencyMenuRef}>
                   <button
                     type="button"
                     onClick={() => setCurrencyMenuOpen((o) => !o)}
