@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -75,6 +75,9 @@ import type {
   CategoryRecord,
   CollectionItem,
   CourierPartner,
+  CrmCustomerSummary,
+  CrmFollowUpTask,
+  CrmHighIntentLead,
   CustomerUser,
   Department,
   DepartmentScope,
@@ -122,6 +125,15 @@ import { AdminCouriersPanel } from './admin/AdminCouriersPanel';
 import { AdminCsvImportModal } from './admin/AdminCsvImportModal';
 import { AdminEmailTemplatesEditor } from './admin/AdminEmailTemplatesEditor';
 import { AdminExitPopupNewsletter } from './admin/AdminExitPopupNewsletter';
+import {
+  AdminRestockAlertsPanel,
+  AdminReviewsModerationPanel,
+} from './admin/AdminCatalogToolsPanel';
+import {
+  AdminCrmCustomerDrawer,
+  AdminCrmFollowUpsView,
+  AdminCrmSegmentsView,
+} from './admin/AdminCrmPanel';
 import { AdminLookbooksPanel } from './admin/AdminLookbooksPanel';
 import { AdminPagesFooterCms } from './admin/AdminPagesFooterCms';
 import { AdminSettingsPage, AdminTeamPage } from './admin/AdminSettingsAndTeam';
@@ -449,6 +461,8 @@ export function AdminDashboard({
 
   // Orders state
   const [ordersTab, setOrdersTab] = useState<'orders' | 'couriers'>('orders');
+  const [productsTab, setProductsTab] = useState<'catalog' | 'restock' | 'reviews'>('catalog');
+  const [internalNoteDraft, setInternalNoteDraft] = useState('');
   const [orderQuery, setOrderQuery] = useState('');
   const [orderFilter, setOrderFilter] = useState<'All' | OrderStatus>('All');
   const [orderPage, setOrderPage] = useState(1);
@@ -543,6 +557,41 @@ export function AdminDashboard({
   const [cuName, setCuName] = useState('');
   const [cuEmail, setCuEmail] = useState('');
   const [cuPhone, setCuPhone] = useState('');
+  const [customersTab, setCustomersTab] = useState<'directory' | 'segments' | 'followups'>('directory');
+  const [crmDrawerCustomerId, setCrmDrawerCustomerId] = useState<string | null>(null);
+  const [crmCustomers, setCrmCustomers] = useState<CrmCustomerSummary[]>([]);
+  const [crmLeads, setCrmLeads] = useState<CrmHighIntentLead[]>([]);
+  const [crmTasks, setCrmTasks] = useState<CrmFollowUpTask[]>([]);
+  const [crmTeamNames, setCrmTeamNames] = useState<string[]>([]);
+  const [crmLoading, setCrmLoading] = useState(false);
+  const [crmError, setCrmError] = useState('');
+
+  const loadCrmOverview = useCallback(async () => {
+    setCrmLoading(true);
+    setCrmError('');
+    try {
+      const res = await api.getAdminCrmOverview();
+      setCrmCustomers(res.customers ?? []);
+      setCrmLeads(res.leads ?? []);
+      setCrmTasks(res.tasks ?? []);
+      setCrmTeamNames(res.teamNames ?? []);
+    } catch (err) {
+      setCrmError(err instanceof Error ? err.message : 'Unable to load CRM insights.');
+    } finally {
+      setCrmLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === 'customers') {
+      void loadCrmOverview();
+    }
+  }, [section, loadCrmOverview]);
+
+  const openCrmTasksCount = useMemo(
+    () => crmTasks.filter((t) => !t.done).length,
+    [crmTasks]
+  );
 
   // Marketing state (5 sections)
   const [mktTab, setMktTab] = useState<MarketingTab>('discounts');
@@ -684,6 +733,9 @@ export function AdminDashboard({
   const pagedCustomers = filteredCustomers.slice((customerPage - 1) * pageSize, customerPage * pageSize);
 
   const selectedOrder = orders.find((o) => o.orderNumber === selectedOrderNum) ?? null;
+  useEffect(() => {
+    setInternalNoteDraft(selectedOrder?.internalNotes ?? '');
+  }, [selectedOrder?.orderNumber, selectedOrder?.internalNotes]);
   const selectedCustomer = users.find((u) => u.id === selectedCustomerId) ?? null;
   const editingCollection = collections.find((c) => c.id === editingCollectionId) ?? null;
   const editingColDetails = collections.find((c) => c.id === editingColDetailsId) ?? null;
@@ -1245,6 +1297,17 @@ export function AdminDashboard({
             </span>
           </div>
         )}
+        <button
+          type="button"
+          title={collapsed ? 'Owner Docs' : undefined}
+          onClick={() => onNavigate('docs')}
+          className={`w-full h-9 border border-neutral-300 bg-neutral-50 text-xs font-bold text-neutral-900 hover:border-neutral-950 inline-flex items-center justify-center ${
+            collapsed ? 'px-0' : 'gap-1.5'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5 shrink-0 text-[#018849]" />
+          {!collapsed && <span>Owner Docs</span>}
+        </button>
         <button
           type="button"
           title={collapsed ? 'View Storefront' : undefined}
@@ -2120,6 +2183,37 @@ export function AdminDashboard({
             {/* ================= 3. PRODUCTS ================= */}
             {section === 'products' && (
               <div className="space-y-4">
+                <div className="inline-flex border border-neutral-300 bg-white">
+                  {([
+                    { id: 'catalog', label: `Catalog (${products.length})` },
+                    { id: 'restock', label: 'Restock Demand' },
+                    { id: 'reviews', label: 'Customer Reviews' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setProductsTab(tab.id)}
+                      className={`h-9 px-4 text-xs font-extrabold uppercase tracking-[0.04em] transition-colors ${
+                        productsTab === tab.id
+                          ? 'bg-neutral-950 text-white'
+                          : 'bg-white text-neutral-700 hover:bg-neutral-100'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {productsTab === 'restock' && (
+                  <AdminRestockAlertsPanel onFlash={flashSaved} />
+                )}
+
+                {productsTab === 'reviews' && (
+                  <AdminReviewsModerationPanel onFlash={flashSaved} />
+                )}
+
+                {productsTab === 'catalog' && (
+                  <>
                 <div className="flex flex-col md:flex-row gap-3 justify-between">
                   <div className="flex flex-wrap gap-2 flex-1">
                     <div className="relative flex-1 min-w-[200px] max-w-sm">
@@ -2456,6 +2550,8 @@ export function AdminDashboard({
                     onPageChange={setProductPage}
                   />
                 </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -2999,6 +3095,34 @@ export function AdminDashboard({
             {/* ================= 5. CUSTOMERS ================= */}
             {section === 'customers' && (
               <div className="space-y-4">
+                <div className="flex flex-wrap gap-1.5 border-b border-neutral-200 pb-3">
+                  {(
+                    [
+                      { id: 'directory', label: `Directory (${users.length})` },
+                      { id: 'segments', label: 'Segments' },
+                      {
+                        id: 'followups',
+                        label: `Follow-Ups${openCrmTasksCount > 0 ? ` (${openCrmTasksCount})` : ''}`,
+                      },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCustomersTab(tab.id)}
+                      className={`h-9 px-4 text-xs font-extrabold uppercase tracking-[0.06em] border transition-colors ${
+                        customersTab === tab.id
+                          ? 'bg-neutral-950 text-white border-neutral-950'
+                          : 'bg-white text-neutral-700 border-neutral-300 hover:border-neutral-950'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {customersTab === 'directory' && (
+                <>
                 <div className="flex flex-col md:flex-row gap-3 justify-between">
                   <div className="flex flex-wrap gap-2 flex-1">
                     <div className="relative flex-1 min-w-[200px] max-w-sm">
@@ -3209,6 +3333,13 @@ export function AdminDashboard({
                             <td className="px-4 py-3 text-right whitespace-nowrap space-x-3">
                               <button
                                 type="button"
+                                onClick={() => setCrmDrawerCustomerId(u.id)}
+                                className="text-xs font-extrabold text-[#018849] hover:underline underline-offset-4"
+                              >
+                                360° CRM
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setSelectedCustomerId(u.id)}
                                 className="text-xs font-bold underline underline-offset-4"
                               >
@@ -3247,6 +3378,39 @@ export function AdminDashboard({
                     </div>
                   </div>
                 </div>
+                </>
+                )}
+
+                {customersTab === 'segments' && (
+                  <AdminCrmSegmentsView
+                    customers={crmCustomers}
+                    leads={crmLeads}
+                    settings={settings}
+                    loading={crmLoading}
+                    error={crmError}
+                    onRefresh={() => void loadCrmOverview()}
+                    onOpenCustomer={(id) => setCrmDrawerCustomerId(id)}
+                    onFlash={flashSaved}
+                  />
+                )}
+
+                {customersTab === 'followups' && (
+                  <AdminCrmFollowUpsView
+                    tasks={crmTasks}
+                    customers={crmCustomers}
+                    teamNames={crmTeamNames.length ? crmTeamNames : team.map((t) => t.name)}
+                    loading={crmLoading}
+                    onCreated={(task) => setCrmTasks((prev) => [task, ...prev])}
+                    onUpdated={(task) =>
+                      setCrmTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)))
+                    }
+                    onDeleted={(taskId) =>
+                      setCrmTasks((prev) => prev.filter((t) => t.id !== taskId))
+                    }
+                    onOpenCustomer={(id) => setCrmDrawerCustomerId(id)}
+                    onFlash={flashSaved}
+                  />
+                )}
               </div>
             )}
 
@@ -5171,6 +5335,33 @@ export function AdminDashboard({
               </div>
             )}
 
+            <div className="bg-amber-50/60 border border-amber-200 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold uppercase tracking-[0.04em] text-amber-900">
+                  Private Staff Notes (Team Only — Never shown to customers)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateOrder(selectedOrder.orderNumber, {
+                      internalNotes: internalNoteDraft.trim(),
+                    });
+                    flashSaved(`Saved staff note on #${selectedOrder.orderNumber}`);
+                  }}
+                  className="h-7 px-3 bg-neutral-950 hover:bg-neutral-800 text-white text-[10px] font-extrabold uppercase tracking-[0.05em]"
+                >
+                  Save note
+                </button>
+              </div>
+              <textarea
+                value={internalNoteDraft}
+                onChange={(e) => setInternalNoteDraft(e.target.value)}
+                rows={2}
+                placeholder="Add packing reminders, call logs, or internal escalation notes..."
+                className="w-full p-2.5 bg-white border border-amber-300 text-xs text-neutral-900 focus:border-neutral-950 focus:outline-none"
+              />
+            </div>
+
             {(() => {
               const activeCouriers = couriers.filter((c) => c.active);
               const matchedCourier =
@@ -5986,6 +6177,24 @@ export function AdminDashboard({
             </div>
           );
         })()}
+
+      {crmDrawerCustomerId && (
+        <AdminCrmCustomerDrawer
+          customerId={crmDrawerCustomerId}
+          settings={settings}
+          discounts={discounts}
+          teamNames={crmTeamNames.length ? crmTeamNames : team.map((t) => t.name)}
+          onClose={() => setCrmDrawerCustomerId(null)}
+          onCustomerUpdated={(customerId, patch) => {
+            setCrmCustomers((prev) =>
+              prev.map((c) => (c.id === customerId ? { ...c, ...patch } : c))
+            );
+            onUpdateUser(customerId, patch);
+          }}
+          onTaskCreated={(task) => setCrmTasks((prev) => [task, ...prev])}
+          onFlash={flashSaved}
+        />
+      )}
     </div>
   );
 }

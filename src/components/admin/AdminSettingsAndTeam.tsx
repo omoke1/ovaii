@@ -972,6 +972,23 @@ export function AdminSettingsPage({
                   <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
                     <input
                       type="checkbox"
+                      checked={settings.autoRemoveSavedOnPurchase ?? true}
+                      onChange={(e) => {
+                        onUpdateSettings({ autoRemoveSavedOnPurchase: e.target.checked });
+                        flashSaved(
+                          e.target.checked
+                            ? 'Auto-remove from Saved enabled'
+                            : 'Keep purchased items in Saved'
+                        );
+                      }}
+                      className="w-4 h-4 accent-neutral-950"
+                    />
+                    Auto-remove purchased items from Saved Items
+                  </label>
+
+                  <label className="flex items-center gap-2.5 p-3 border border-neutral-200 bg-neutral-50/60 font-bold text-neutral-900">
+                    <input
+                      type="checkbox"
                       checked={settings.showLowStockBadges ?? true}
                       onChange={(e) => {
                         onUpdateSettings({ showLowStockBadges: e.target.checked });
@@ -1363,6 +1380,27 @@ export function AdminSettingsPage({
             />
             Require delivery phone number
           </label>
+          <div className="pt-2 border-t border-neutral-200 space-y-1">
+            <label className="flex items-center gap-2.5 font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.enableEmailOtp ?? true}
+                onChange={(e) => {
+                  onUpdateSettings({ enableEmailOtp: e.target.checked });
+                  flashSaved(
+                    e.target.checked
+                      ? 'Customer Email OTP enabled'
+                      : 'Customer Email OTP disabled'
+                  );
+                }}
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Enable Email OTP sign-in for customers
+            </label>
+            <p className="text-xs text-neutral-500 pl-6">
+              Lets shoppers sign in and verify orders with a 6-digit email code (valid for 10 minutes). Turn off only if you want password-only sign-in.
+            </p>
+          </div>
         </section>
       )}
 
@@ -1464,6 +1502,25 @@ export function AdminSettingsPage({
       {sub === 'security' && (
         <section className="bg-white border border-neutral-200 p-5 sm:p-6 space-y-4 max-w-xl">
           <h2 className="text-sm font-extrabold uppercase tracking-[0.06em]">Security</h2>
+          <label className="flex items-center gap-2.5 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={settings.enableEmailOtp ?? true}
+              onChange={(e) => {
+                onUpdateSettings({ enableEmailOtp: e.target.checked });
+                flashSaved(
+                  e.target.checked
+                    ? 'Customer Email OTP enabled'
+                    : 'Customer Email OTP disabled'
+                );
+              }}
+              className="w-4 h-4 accent-neutral-950"
+            />
+            Enable Email OTP sign-in for customers
+          </label>
+          <p className="text-xs text-neutral-500 -mt-2 pl-6">
+            Sends a 6-digit one-time passcode (expires in 10 minutes) for passwordless customer sign-in.
+          </p>
           <label className="flex items-center gap-2.5 text-sm font-semibold">
             <input
               type="checkbox"

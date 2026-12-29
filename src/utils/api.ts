@@ -478,6 +478,119 @@ export const api = {
   getAdminBootstrap: () =>
     apiRequest<AdminBootstrapResponse>('/api/admin/bootstrap', { auth: 'admin' }),
 
+  getAdminDocs: () =>
+    apiRequest<{ title: string; updatedAt: string; markdown: string }>('/api/admin/docs', {
+      auth: 'admin',
+    }),
+
+  updateAdminDocs: (markdown: string) =>
+    apiRequest<{ ok: boolean; updatedAt: string; markdown: string }>('/api/admin/docs', {
+      method: 'PUT',
+      body: { markdown },
+      auth: 'admin',
+    }),
+
+  getAdminRestockAlerts: () =>
+    apiRequest<{ alerts: Array<{ id: string; productId: string; productTitle: string; size?: string; email: string; createdAtIso: string; notified: boolean; notifiedAtIso?: string }> }>(
+      '/api/admin/restock-alerts',
+      { auth: 'admin' }
+    ),
+
+  updateAdminRestockAlert: (id: string, notified: boolean) =>
+    apiRequest<{ alert: { id: string; productId: string; productTitle: string; size?: string; email: string; createdAtIso: string; notified: boolean; notifiedAtIso?: string } }>(
+      `/api/admin/restock-alerts/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: { notified }, auth: 'admin' }
+    ),
+
+  deleteAdminRestockAlert: (id: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/restock-alerts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      auth: 'admin',
+    }),
+
+  getAdminReviews: () =>
+    apiRequest<{
+      reviews: Array<{
+        id: string;
+        productId: string;
+        productTitle: string;
+        author: string;
+        rating: number;
+        title: string;
+        comment: string;
+        fitFeedback: string;
+        date: string;
+        verified: boolean;
+      }>;
+    }>('/api/admin/reviews', { auth: 'admin' }),
+
+  deleteAdminReview: (productId: string, reviewId: string) =>
+    apiRequest<{ ok: boolean; reviews: ReviewItem[] }>(
+      `/api/admin/reviews/${encodeURIComponent(productId)}/${encodeURIComponent(reviewId)}`,
+      { method: 'DELETE', auth: 'admin' }
+    ),
+
+  // Admin CRM
+  getAdminCrmOverview: () =>
+    apiRequest<{
+      customers: Array<import('../types').CrmCustomerSummary>;
+      leads: Array<import('../types').CrmHighIntentLead>;
+      tasks: Array<import('../types').CrmFollowUpTask>;
+      teamNames: string[];
+    }>('/api/admin/crm/overview', { auth: 'admin' }),
+
+  getAdminCrmTimeline: (customerId: string) =>
+    apiRequest<{
+      customer: import('../types').CrmCustomerSummary;
+      events: Array<import('../types').CrmTimelineEvent>;
+      tasks: Array<import('../types').CrmFollowUpTask>;
+    }>(`/api/admin/crm/customers/${encodeURIComponent(customerId)}/timeline`, { auth: 'admin' }),
+
+  updateAdminCrmCustomer: (
+    customerId: string,
+    patch: { crmTags?: string[]; notes?: string; tier?: 'Standard' | 'VIP' }
+  ) =>
+    apiRequest<{ customer: CustomerUser }>(
+      `/api/admin/crm/customers/${encodeURIComponent(customerId)}`,
+      { method: 'PATCH', body: patch, auth: 'admin' }
+    ),
+
+  createAdminCrmTask: (payload: {
+    customerId: string;
+    note: string;
+    dueDate: string;
+    assignedTo: string;
+  }) =>
+    apiRequest<{ task: import('../types').CrmFollowUpTask }>('/api/admin/crm/tasks', {
+      method: 'POST',
+      body: payload,
+      auth: 'admin',
+    }),
+
+  updateAdminCrmTask: (
+    taskId: string,
+    patch: Partial<Pick<import('../types').CrmFollowUpTask, 'done' | 'note' | 'dueDate' | 'assignedTo'>>
+  ) =>
+    apiRequest<{ task: import('../types').CrmFollowUpTask }>(
+      `/api/admin/crm/tasks/${encodeURIComponent(taskId)}`,
+      { method: 'PATCH', body: patch, auth: 'admin' }
+    ),
+
+  deleteAdminCrmTask: (taskId: string) =>
+    apiRequest<{ ok: boolean }>(`/api/admin/crm/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      auth: 'admin',
+    }),
+
+  sendAdminCrmEmail: (
+    customerId: string,
+    payload: { subject: string; message: string; promoCode?: string }
+  ) =>
+    apiRequest<{ sent: boolean; provider: string; error?: string }>(
+      `/api/admin/crm/customers/${encodeURIComponent(customerId)}/email`,
+      { method: 'POST', body: payload, auth: 'admin' }
+    ),
+
   // Admin Products
   createProduct: (product: Product) =>
     apiRequest<{ product: Product }>('/api/admin/products', {

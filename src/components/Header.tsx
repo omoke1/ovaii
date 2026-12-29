@@ -303,7 +303,7 @@ const WOMEN_SUBNAV: SubnavItem[] = [
         { label: 'Sale accessories', route: 'sale', category: 'Accessories' },
       ],
       edits: [
-        { label: 'Skater Tee -26%', route: 'product' },
+        { label: 'Skater Tee Sale', route: 'product' },
         { label: 'Last chance footwear', route: 'sale', category: 'Footwear' },
       ],
       tiles: [
@@ -748,7 +748,7 @@ export function Header({
 
   const mobilePromoHeadline =
     settings.promoBannerText.split('·')[0]?.trim() || 'UP TO 30% OFF SELECTED STYLES';
-  const mobilePromoCode = settings.promoCode?.trim() || 'OVAII15';
+  const mobilePromoCode = settings.promoCode?.trim() || '';
 
   return (
     <>
@@ -1793,14 +1793,16 @@ export function Header({
             <span className="text-[15px] font-extrabold uppercase tracking-[0.04em] leading-snug">
               {mobilePromoHeadline}
             </span>
-            <span className="mt-1.5 inline-flex items-center justify-center gap-2">
-              <span className="text-[15px] font-extrabold uppercase tracking-[0.04em]">
-                WITH CODE:
+            {mobilePromoCode && (
+              <span className="mt-1.5 inline-flex items-center justify-center gap-2">
+                <span className="text-[15px] font-extrabold uppercase tracking-[0.04em]">
+                  WITH CODE:
+                </span>
+                <span className="inline-block border-[1.5px] border-white px-2.5 py-0.5 text-[15px] font-extrabold uppercase tracking-[0.06em] leading-none">
+                  {mobilePromoCode}
+                </span>
               </span>
-              <span className="inline-block border-[1.5px] border-white px-2.5 py-0.5 text-[15px] font-extrabold uppercase tracking-[0.06em] leading-none">
-                {mobilePromoCode}
-              </span>
-            </span>
+            )}
             <span className="mt-3 text-[10px] font-medium text-white/90 leading-snug">
               Valid on selected seasonal styles. Extra {settings.promoDiscountPercent}% off at checkout. Ts&amp;Cs apply.
             </span>

@@ -74,6 +74,11 @@ import type {
   CategoryRecord,
   CollectionItem,
   CourierPartner,
+  CrmCustomerSummary,
+  CrmFollowUpTask,
+  CrmHighIntentLead,
+  CrmSegmentId,
+  CrmTimelineEvent,
   CustomerAddress,
   Department,
   DiscountCode,
@@ -250,6 +255,7 @@ function ensureCustomerFromOrder(
   opts?: {
     reason?: 'guest_checkout' | 'payment_confirmed' | 'backfill';
     notification?: { title: string; message: string };
+    clearSavedItems?: boolean;
   }
 ): StoredCustomerAccount | null {
   const email = (order.email ?? '').trim().toLowerCase();
@@ -280,6 +286,20 @@ function ensureCustomerFromOrder(
       ];
     }
     syncCustomerOrderStats(state, existing);
+    const shouldClearSaved =
+      state.settings.autoRemoveSavedOnPurchase !== false &&
+      (opts?.clearSavedItems ?? opts?.reason === 'payment_confirmed');
+    if (shouldClearSaved && Array.isArray(existing.savedIds) && existing.savedIds.length > 0) {
+      const purchasedIds = new Set(
+        (order.items ?? []).map((it) => it.productId).filter(Boolean)
+      );
+      if (purchasedIds.size > 0) {
+        const nextSaved = existing.savedIds.filter((pid) => !purchasedIds.has(pid));
+        if (nextSaved.length !== existing.savedIds.length) {
+          existing.savedIds = nextSaved;
+        }
+      }
+    }
     if (opts?.notification) {
       const list = Array.isArray(existing.notifications) ? existing.notifications : [];
       if (list[0]?.title !== opts.notification.title) {
@@ -405,6 +425,11 @@ function sanitizeSupportForCustomer(inq: SupportInquiry): SupportInquiry {
   };
 }
 
+function sanitizeOrderForCustomer(order: OrderRecord): OrderRecord {
+  const { internalNotes: _internalNotes, ...publicOrder } = order;
+  return publicOrder;
+}
+
 function sanitizeSupportForAdmin(inq: SupportInquiry): SupportInquiry {
   const { accessToken: _tok, ...rest } = inq;
   return {
@@ -507,7 +532,9 @@ function buildSafeCustomerAccountPayload(
   if (!cust) return null;
   const emailLower = (cust.email ?? '').trim().toLowerCase();
   const phoneDigits = normalizePhoneDigits(cust.phone);
-  const orders = state.orders.filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits));
+  const orders = state.orders
+    .filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits))
+    .map(sanitizeOrderForCustomer);
   const returns = emailLower
     ? state.returns.filter((r) => (r.email ?? '').trim().toLowerCase() === emailLower)
     : [];
@@ -516,8 +543,9 @@ function buildSafeCustomerAccountPayload(
         .filter((i) => (i.email ?? '').trim().toLowerCase() === emailLower)
         .map(sanitizeSupportForCustomer)
     : [];
+  const { crmTags: _crmTags, notes: _privateNotes, ...publicUser } = sanitizeCustomerForApi(cust);
   return {
-    user: sanitizeCustomerForApi(cust),
+    user: publicUser,
     profile: {
       name: cust.name,
       email: cust.email,
@@ -1082,7 +1110,7 @@ async function startServer(): Promise<void> {
       sitemapLine = '';
     }
     res.type('text/plain').send(
-      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /account\nDisallow: /checkout\nDisallow: /api/${sitemapLine}\n`
+      `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /docs\nDisallow: /account\nDisallow: /checkout\nDisallow: /api/${sitemapLine}\n`
     );
   });
 
@@ -1762,6 +1790,7 @@ async function startServer(): Promise<void> {
 
         ensureCustomerFromOrder(state, order, {
           reason: 'guest_checkout',
+          clearSavedItems: !hostedCardFlow,
           notification: {
             title: `Order #${order.orderNumber} received`,
             message: `Your order has been reserved and is awaiting payment confirmation.`,
@@ -2302,6 +2331,12 @@ async function startServer(): Promise<void> {
 
     const now = Date.now();
     const state = await loadStoreState();
+    if (state.settings.enableEmailOtp === false) {
+      res.status(403).json({
+        error: 'Email OTP sign-in is currently disabled. Please sign in with your email and password.',
+      });
+      return;
+    }
     const existingChallenge = state.otpChallenges?.[email];
     if (existingChallenge && existingChallenge.resendAfter > now) {
       const waitSec = Math.ceil((existingChallenge.resendAfter - now) / 1000);
@@ -2396,6 +2431,14 @@ async function startServer(): Promise<void> {
 
     if (!email || !/^\d{6}$/.test(code)) {
       res.status(400).json({ error: 'Enter your email and the 6-digit verification code.' });
+      return;
+    }
+
+    const state = await loadStoreState();
+    if (state.settings.enableEmailOtp === false) {
+      res.status(403).json({
+        error: 'Email OTP sign-in is currently disabled. Please sign in with your email and password.',
+      });
       return;
     }
 
@@ -2895,7 +2938,7 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ error: result.error });
       return;
     }
-    res.json({ order: result.order });
+    res.json({ order: sanitizeOrderForCustomer(result.order) });
   });
 
   app.post('/api/account/orders/:orderNumber/cancel', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
@@ -3011,7 +3054,10 @@ async function startServer(): Promise<void> {
       });
     }
 
-    res.json({ order: result.order, notifications: result.notifications });
+    res.json({
+      order: sanitizeOrderForCustomer(result.order),
+      notifications: result.notifications,
+    });
   });
 
   app.post('/api/account/notifications/read', requireCustomer, async (req: AuthenticatedRequest, res: Response) => {
@@ -3212,6 +3258,613 @@ async function startServer(): Promise<void> {
   });
 
   // ==================== PROTECTED ADMIN APIs (LIVE RBAC ENFORCED) ====================
+
+  app.get('/api/admin/docs', requireStaff, async (_req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const state = await loadStoreState();
+      if (typeof state.teamDocsMarkdown === 'string' && state.teamDocsMarkdown.trim().length > 0) {
+        res.json({
+          title: 'OVAII Owner & Team Handbook',
+          updatedAt: state.teamDocsUpdatedAt || new Date().toISOString(),
+          markdown: state.teamDocsMarkdown,
+        });
+        return;
+      }
+      const rootDir = path.resolve(process.cwd());
+      const docPath = path.resolve(rootDir, 'HANDOVER.md');
+      if (!docPath.startsWith(rootDir + path.sep) || !fs.existsSync(docPath)) {
+        res.status(404).json({ error: 'Handover documentation file not found.' });
+        return;
+      }
+      const stat = fs.statSync(docPath);
+      const markdown = fs.readFileSync(docPath, 'utf8');
+      res.json({
+        title: 'OVAII Owner & Team Handbook',
+        updatedAt: stat.mtime.toISOString(),
+        markdown,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load handover documentation.' });
+    }
+  });
+
+  app.put('/api/admin/docs', requireOwner, async (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'private, no-store');
+    const rawMarkdown = typeof req.body?.markdown === 'string' ? req.body.markdown : '';
+    if (!rawMarkdown.trim() || rawMarkdown.length > 200_000) {
+      res.status(400).json({ error: 'Handbook content must be between 1 and 200,000 characters.' });
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    try {
+      await mutateStoreState((state) => {
+        state.teamDocsMarkdown = rawMarkdown;
+        state.teamDocsUpdatedAt = updatedAt;
+        appendActivity(state, 'Updated private team handbook (/docs)', 'settings', req.authUser!.name);
+        return true;
+      });
+      // Best-effort sync to HANDOVER.md inside workspace root
+      try {
+        const rootDir = path.resolve(process.cwd());
+        const docPath = path.resolve(rootDir, 'HANDOVER.md');
+        if (docPath.startsWith(rootDir + path.sep)) {
+          fs.writeFileSync(docPath, rawMarkdown, 'utf8');
+        }
+      } catch {
+        // Store state remains source of truth on read-only filesystems
+      }
+      res.json({ ok: true, updatedAt, markdown: rawMarkdown });
+    } catch {
+      res.status(500).json({ error: 'Unable to save handbook changes.' });
+    }
+  });
+
+  // Admin Restock Alerts (demand list)
+  app.get('/api/admin/restock-alerts', requireInventoryRole, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const state = await loadStoreState();
+      const alerts = [...(state.restockAlerts ?? [])].sort((a, b) =>
+        String(b.createdAtIso).localeCompare(String(a.createdAtIso))
+      );
+      res.json({ alerts });
+    } catch {
+      res.status(500).json({ error: 'Unable to load restock alerts.' });
+    }
+  });
+
+  app.patch('/api/admin/restock-alerts/:id', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    const notified = Boolean(req.body?.notified);
+    try {
+      const updated = await mutateStoreState((state) => {
+        const alerts = state.restockAlerts ?? [];
+        const target = alerts.find((a) => a.id === id);
+        if (!target) return null;
+        target.notified = notified;
+        target.notifiedAtIso = notified ? new Date().toISOString() : undefined;
+        state.restockAlerts = [...alerts];
+        return target;
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Restock alert not found.' });
+        return;
+      }
+      res.json({ alert: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update restock alert.' });
+    }
+  });
+
+  app.delete('/api/admin/restock-alerts/:id', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    try {
+      await mutateStoreState((state) => {
+        state.restockAlerts = (state.restockAlerts ?? []).filter((a) => a.id !== id);
+        return true;
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete restock alert.' });
+    }
+  });
+
+  // Admin Review Moderation
+  app.get('/api/admin/reviews', requireInventoryRole, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const state = await loadStoreState();
+      const productMap = new Map(state.products.map((p) => [p.id, p.title]));
+      const flat = Object.entries(state.customReviews ?? {}).flatMap(([productId, list]) =>
+        (Array.isArray(list) ? list : []).map((r) => ({
+          ...r,
+          productId,
+          productTitle: productMap.get(productId) ?? productId,
+        }))
+      );
+      res.json({ reviews: flat });
+    } catch {
+      res.status(500).json({ error: 'Unable to load customer reviews.' });
+    }
+  });
+
+  app.delete('/api/admin/reviews/:productId/:reviewId', requireInventoryRole, async (req: AuthenticatedRequest, res: Response) => {
+    const productId = String(req.params.productId ?? '').trim();
+    const reviewId = String(req.params.reviewId ?? '').trim();
+    if (!productId || !reviewId) {
+      res.status(400).json({ error: 'Product ID and review ID are required.' });
+      return;
+    }
+    try {
+      const remaining = await mutateStoreState((state) => {
+        const list = state.customReviews[productId] ?? [];
+        const next = list.filter((r) => r.id !== reviewId);
+        state.customReviews[productId] = next;
+        if (next.length !== list.length) {
+          appendActivity(
+            state,
+            `Moderated review on product ${productId}`,
+            'product',
+            req.authUser!.name
+          );
+        }
+        return next;
+      });
+      res.json({ ok: true, reviews: remaining });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete review.' });
+    }
+  });
+
+  // ==================== ADMIN CRM (SEGMENTS, 360° TIMELINE, TAGS, NOTES, FOLLOW-UPS, QUICK EMAIL) ====================
+
+  function escapeEmailHtml(input: string): string {
+    return input
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function buildCrmCustomerSummary(
+    cust: Awaited<ReturnType<typeof loadStoreState>>['customers'][number],
+    state: Awaited<ReturnType<typeof loadStoreState>>
+  ): CrmCustomerSummary {
+    const emailLower = (cust.email ?? '').trim().toLowerCase();
+    const phoneDigits = normalizePhoneDigits(cust.phone);
+    const matchingOrders = state.orders.filter((o) => orderMatchesCustomer(o, emailLower, phoneDigits));
+    const ordersCount = matchingOrders.length > 0 ? matchingOrders.length : cust.ordersCount ?? 0;
+    const totalSpend =
+      matchingOrders.length > 0
+        ? matchingOrders.reduce((s, o) => s + (Number(o.total) || 0), 0)
+        : Number(cust.totalSpend) || 0;
+    const avgOrderValue = ordersCount > 0 ? totalSpend / ordersCount : 0;
+
+    let latestTs = 0;
+    let lastOrderAtIso: string | undefined;
+    for (const o of matchingOrders) {
+      const parsed = Date.parse(o.createdAtIso || o.placedAt || '');
+      if (Number.isFinite(parsed) && parsed > latestTs) {
+        latestTs = parsed;
+        lastOrderAtIso = o.createdAtIso || new Date(parsed).toISOString();
+      }
+    }
+    const daysSinceLastOrder =
+      latestTs > 0 ? Math.max(0, Math.floor((Date.now() - latestTs) / 86_400_000)) : undefined;
+
+    const segments: CrmSegmentId[] = [];
+    if (cust.tier === 'VIP' || ordersCount >= 3 || totalSpend >= 250) {
+      segments.push('vip');
+    }
+    if (ordersCount >= 2) {
+      segments.push('repeat');
+    }
+    if (ordersCount === 1) {
+      segments.push('first_time');
+    }
+    if (ordersCount >= 1 && typeof daysSinceLastOrder === 'number' && daysSinceLastOrder >= 60) {
+      segments.push('at_risk');
+    }
+
+    const openTasksCount = (state.crmTasks ?? []).filter(
+      (t) => t.customerId === cust.id && !t.done
+    ).length;
+
+    return {
+      id: cust.id,
+      name: cust.name,
+      email: cust.email,
+      phone: cust.phone,
+      tier: cust.tier,
+      status: cust.status,
+      ordersCount,
+      totalSpend: Number(totalSpend.toFixed(2)),
+      avgOrderValue: Number(avgOrderValue.toFixed(2)),
+      joinedAt: cust.joinedAt,
+      lastOrderAtIso,
+      daysSinceLastOrder,
+      preferredDept: cust.preferredDept,
+      emailVerified: cust.emailVerified,
+      crmTags: Array.isArray(cust.crmTags) ? cust.crmTags : [],
+      notes: cust.notes ?? '',
+      segments,
+      openTasksCount,
+    };
+  }
+
+  app.get('/api/admin/crm/overview', requireOrdersRole, async (_req: AuthenticatedRequest, res: Response) => {
+    try {
+      const state = await loadStoreState();
+      const customers = state.customers.map((c) => buildCrmCustomerSummary(c, state));
+
+      const customerEmailsWithOrders = new Set(
+        customers.filter((c) => c.ordersCount > 0 && c.email).map((c) => c.email.toLowerCase())
+      );
+
+      const leadMap = new Map<string, CrmHighIntentLead>();
+      const addLead = (
+        emailRaw: string,
+        source: 'newsletter' | 'abandoned_cart' | 'restock_alert',
+        dateStr: string
+      ) => {
+        const email = emailRaw.trim().toLowerCase();
+        if (!email || !email.includes('@') || customerEmailsWithOrders.has(email)) return;
+        const existing = leadMap.get(email);
+        if (existing) {
+          if (!existing.sources.includes(source)) existing.sources.push(source);
+          if (dateStr && (!existing.lastActivityAt || dateStr > existing.lastActivityAt)) {
+            existing.lastActivityAt = dateStr;
+          }
+        } else {
+          leadMap.set(email, {
+            id: `lead-${email}`,
+            email,
+            sources: [source],
+            lastActivityAt: dateStr || '',
+          });
+        }
+      };
+
+      for (const sub of state.newsletterSubscribers ?? []) {
+        if (sub.status === 'Active') addLead(sub.email, 'newsletter', sub.subscribedAt);
+      }
+      for (const cart of state.abandonedCarts ?? []) {
+        addLead(cart.email, 'abandoned_cart', cart.leftAtIso || cart.leftAt);
+      }
+      for (const alert of state.restockAlerts ?? []) {
+        addLead(alert.email, 'restock_alert', alert.createdAtIso);
+      }
+
+      const tasks = [...(state.crmTasks ?? [])].sort((a, b) => {
+        if (a.done !== b.done) return a.done ? 1 : -1;
+        return String(a.dueDate).localeCompare(String(b.dueDate));
+      });
+
+      const teamNames = Array.from(
+        new Set(state.team.filter((m) => m.status === 'Active').map((m) => m.name))
+      );
+
+      res.json({
+        customers,
+        leads: Array.from(leadMap.values()),
+        tasks,
+        teamNames,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load CRM overview.' });
+    }
+  });
+
+  app.get('/api/admin/crm/customers/:id/timeline', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    try {
+      const state = await loadStoreState();
+      const cust = state.customers.find((c) => c.id === id);
+      if (!cust) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+
+      const emailLower = (cust.email ?? '').trim().toLowerCase();
+      const phoneDigits = normalizePhoneDigits(cust.phone);
+      const events: CrmTimelineEvent[] = [];
+
+      const safeTs = (raw?: string) => {
+        const t = Date.parse(raw || '');
+        return Number.isFinite(t) ? t : 0;
+      };
+
+      for (const o of state.orders.filter((ord) => orderMatchesCustomer(ord, emailLower, phoneDigits))) {
+        events.push({
+          id: `ord-${o.orderNumber}`,
+          kind: 'order',
+          title: `Order #${o.orderNumber} (${o.items.length} item${o.items.length === 1 ? '' : 's'})`,
+          detail: `${o.currency || state.settings.currency} ${o.total.toFixed(2)} · ${o.paymentStatus ?? 'Unpaid'}`,
+          dateLabel: o.placedAt,
+          status: o.status,
+          sortTs: safeTs(o.createdAtIso || o.placedAt),
+        });
+      }
+
+      if (emailLower) {
+        for (const r of state.returns.filter((ret) => ret.email.toLowerCase() === emailLower)) {
+          events.push({
+            id: `ret-${r.id}`,
+            kind: 'return',
+            title: `Return request for #${r.orderNumber}`,
+            detail: r.reason || 'Customer requested a return.',
+            dateLabel: r.requestedAt,
+            status: r.status,
+            sortTs: safeTs(r.requestedAt),
+          });
+        }
+        for (const s of (state.supportInquiries ?? []).filter((inq) => (inq.email ?? '').toLowerCase() === emailLower)) {
+          events.push({
+            id: `sup-${s.id}`,
+            kind: 'support',
+            title: s.subject || 'Support message',
+            detail: s.message.slice(0, 140),
+            dateLabel: s.createdAt,
+            status: s.status,
+            sortTs: safeTs(s.createdAt),
+          });
+        }
+        for (const c of state.abandonedCarts.filter((cart) => cart.email.toLowerCase() === emailLower)) {
+          events.push({
+            id: `cart-${c.id}`,
+            kind: 'cart',
+            title: `Abandoned cart: ${c.itemsSummary}`,
+            detail: `Estimated value: ${state.settings.currency} ${c.value.toFixed(2)}`,
+            dateLabel: c.leftAt,
+            status: c.reminded ? 'Reminded' : 'Open',
+            sortTs: safeTs(c.leftAtIso || c.leftAt),
+          });
+        }
+        for (const a of (state.restockAlerts ?? []).filter((al) => al.email.toLowerCase() === emailLower)) {
+          events.push({
+            id: `restock-${a.id}`,
+            kind: 'restock',
+            title: `Restock alert: ${a.productTitle}`,
+            detail: `Size: ${a.size || 'Any'}`,
+            dateLabel: new Date(a.createdAtIso).toLocaleDateString(),
+            status: a.notified ? 'Notified' : 'Waiting',
+            sortTs: safeTs(a.createdAtIso),
+          });
+        }
+        for (const nl of state.newsletterSubscribers.filter((sub) => sub.email.toLowerCase() === emailLower)) {
+          events.push({
+            id: `nl-${nl.id}`,
+            kind: 'newsletter',
+            title: `Newsletter (${nl.source === 'exit_popup' ? 'Exit Popup' : 'Footer'})`,
+            detail: `Subscribed via ${nl.source === 'exit_popup' ? 'leave-page popup' : 'footer signup'}`,
+            dateLabel: nl.subscribedAt,
+            status: nl.status,
+            sortTs: safeTs(nl.subscribedAt),
+          });
+        }
+      }
+
+      const tasks = (state.crmTasks ?? []).filter((t) => t.customerId === cust.id);
+      for (const t of tasks) {
+        events.push({
+          id: `task-${t.id}`,
+          kind: 'task',
+          title: `Follow-up (${t.assignedTo || 'Team'})`,
+          detail: t.note,
+          dateLabel: `Due ${t.dueDate}`,
+          status: t.done ? 'Done' : 'Open',
+          sortTs: safeTs(t.createdAtIso),
+        });
+      }
+
+      events.sort((a, b) => b.sortTs - a.sortTs);
+
+      res.json({
+        customer: buildCrmCustomerSummary(cust, state),
+        events,
+        tasks,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to load customer timeline.' });
+    }
+  });
+
+  app.patch('/api/admin/crm/customers/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    const body = (req.body ?? {}) as { crmTags?: unknown; notes?: unknown; tier?: unknown };
+    try {
+      const updated = await mutateStoreState((state) => {
+        const cust = state.customers.find((c) => c.id === id);
+        if (!cust) return null;
+        if (Array.isArray(body.crmTags)) {
+          cust.crmTags = Array.from(
+            new Set(
+              body.crmTags
+                .map((t) => String(t ?? '').trim().slice(0, 32))
+                .filter(Boolean)
+            )
+          ).slice(0, 12);
+        }
+        if (typeof body.notes === 'string') {
+          cust.notes = body.notes.slice(0, 2000);
+        }
+        if (body.tier === 'VIP' || body.tier === 'Standard') {
+          cust.tier = body.tier;
+        }
+        return sanitizeCustomerForApi(cust);
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      res.json({ customer: updated });
+    } catch {
+      res.status(500).json({ error: 'Unable to update customer CRM details.' });
+    }
+  });
+
+  app.post('/api/admin/crm/tasks', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const customerId = String(req.body?.customerId ?? '').trim();
+    const note = String(req.body?.note ?? '').trim().slice(0, 500);
+    const dueDate = String(req.body?.dueDate ?? '').trim().slice(0, 10);
+    const assignedTo = String(req.body?.assignedTo ?? '').trim().slice(0, 80) || req.authUser!.name;
+
+    if (!customerId || !note || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      res.status(400).json({ error: 'Customer, task note, and due date (YYYY-MM-DD) are required.' });
+      return;
+    }
+
+    try {
+      const task = await mutateStoreState((state) => {
+        const cust = state.customers.find((c) => c.id === customerId);
+        if (!cust) return null;
+        const created: CrmFollowUpTask = {
+          id: `crmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          customerId: cust.id,
+          customerName: cust.name,
+          customerEmail: cust.email,
+          note,
+          dueDate,
+          assignedTo,
+          done: false,
+          createdAtIso: new Date().toISOString(),
+        };
+        state.crmTasks = [created, ...(state.crmTasks ?? [])].slice(0, 500);
+        appendActivity(state, `Added CRM follow-up for ${cust.name}`, 'support', req.authUser!.name);
+        return created;
+      });
+      if (!task) {
+        res.status(404).json({ error: 'Customer not found.' });
+        return;
+      }
+      res.status(201).json({ task });
+    } catch {
+      res.status(500).json({ error: 'Unable to create follow-up task.' });
+    }
+  });
+
+  app.patch('/api/admin/crm/tasks/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    const body = (req.body ?? {}) as { done?: unknown; note?: unknown; dueDate?: unknown; assignedTo?: unknown };
+    try {
+      const task = await mutateStoreState((state) => {
+        const list = state.crmTasks ?? [];
+        const target = list.find((t) => t.id === id);
+        if (!target) return null;
+        if (typeof body.done === 'boolean') {
+          target.done = body.done;
+          target.completedAtIso = body.done ? new Date().toISOString() : undefined;
+        }
+        if (typeof body.note === 'string' && body.note.trim()) {
+          target.note = body.note.trim().slice(0, 500);
+        }
+        if (typeof body.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.dueDate.trim())) {
+          target.dueDate = body.dueDate.trim();
+        }
+        if (typeof body.assignedTo === 'string' && body.assignedTo.trim()) {
+          target.assignedTo = body.assignedTo.trim().slice(0, 80);
+        }
+        state.crmTasks = [...list];
+        return target;
+      });
+      if (!task) {
+        res.status(404).json({ error: 'Follow-up task not found.' });
+        return;
+      }
+      res.json({ task });
+    } catch {
+      res.status(500).json({ error: 'Unable to update follow-up task.' });
+    }
+  });
+
+  app.delete('/api/admin/crm/tasks/:id', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    try {
+      await mutateStoreState((state) => {
+        state.crmTasks = (state.crmTasks ?? []).filter((t) => t.id !== id);
+        return true;
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Unable to delete follow-up task.' });
+    }
+  });
+
+  app.post('/api/admin/crm/customers/:id/email', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id ?? '').trim();
+    const subject = String(req.body?.subject ?? '').trim().slice(0, 160);
+    const message = String(req.body?.message ?? '').trim().slice(0, 4000);
+    const promoCode = String(req.body?.promoCode ?? '').trim().slice(0, 40);
+
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Subject and message are required.' });
+      return;
+    }
+
+    try {
+      const state = await loadStoreState();
+      const cust = state.customers.find((c) => c.id === id);
+      if (!cust || !cust.email || !cust.email.includes('@')) {
+        res.status(404).json({ error: 'Customer with a valid email address not found.' });
+        return;
+      }
+
+      const fullText = promoCode
+        ? `${message}\n\nUse promo code: ${promoCode}\n\n— ${state.settings.storeName}`
+        : `${message}\n\n— ${state.settings.storeName}`;
+
+      const safeBody = escapeEmailHtml(message).replace(/\n/g, '<br />');
+      const safeStore = escapeEmailHtml(state.settings.storeName || 'OVAII');
+      const safePromo = promoCode
+        ? `<div style="margin:20px 0;padding:14px 18px;border:2px dashed #000;background:#f4f4f4;font-weight:800;letter-spacing:0.08em;display:inline-block;">CODE: ${escapeEmailHtml(promoCode)}</div>`
+        : '';
+      const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:560px;margin:0 auto;color:#111;padding:24px;">
+        <p style="font-size:12px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;margin:0 0 16px;">${safeStore}</p>
+        <p style="font-size:14px;line-height:1.6;margin:0 0 16px;">${safeBody}</p>
+        ${safePromo}
+        <p style="font-size:12px;color:#666;margin-top:24px;border-top:1px solid #e5e5e5;padding-top:12px;">Sent by ${safeStore} Team</p>
+      </div>`;
+
+      const sendResult = await sendEmailViaResend({
+        to: cust.email,
+        subject,
+        html,
+        text: fullText,
+        storeName: state.settings.storeName,
+        replyTo: state.settings.storeEmail,
+      });
+
+      await mutateStoreState((s) => {
+        s.dispatches = [
+          {
+            id: `disp-crm-${Date.now()}`,
+            event: 'crm_email' as const,
+            channel: 'email' as const,
+            recipientName: cust.name,
+            recipientEmail: cust.email,
+            subject,
+            body: fullText,
+            actionUrl: `mailto:${cust.email}`,
+            createdAt: nowLabel(),
+          },
+          ...s.dispatches,
+        ].slice(0, 80);
+        appendActivity(
+          s,
+          `Sent CRM email to ${cust.name}${promoCode ? ` (code ${promoCode})` : ''}`,
+          'support',
+          req.authUser!.name
+        );
+        return true;
+      });
+
+      res.json(sendResult);
+    } catch {
+      res.status(500).json({ error: 'Unable to send CRM email.' });
+    }
+  });
 
   app.get('/api/admin/bootstrap', requireStaff, async (req: AuthenticatedRequest, res: Response) => {
     let state = await loadStoreState();
@@ -3423,12 +4076,16 @@ async function startServer(): Promise<void> {
     'packageWeightKg',
     'dispatchNote',
     'notes',
+    'internalNotes',
     'trackingEvents',
   ];
 
   app.patch('/api/admin/orders/:orderNumber', requireOrdersRole, async (req: AuthenticatedRequest, res: Response) => {
     const orderNumber = req.params.orderNumber;
     const patch = pickAllowedFields<OrderRecord>(req.body, ORDER_PATCH_FIELDS);
+    if (patch.internalNotes !== undefined) {
+      patch.internalNotes = String(patch.internalNotes ?? '').slice(0, 2000);
+    }
 
     const result = await mutateStoreState((state) => {
       const existing = state.orders.find((o) => o.orderNumber === orderNumber);
@@ -4495,7 +5152,8 @@ async function startServer(): Promise<void> {
     'enablePwaBanner', 'pwaPromptHeadline', 'pwaPromptSubtext',
     'lookbookDefaultDiscountPercent', 'showFreeShippingBar', 'showLowStockBadges',
     'lowStockThreshold', 'enableFlyAnimations', 'enableStickyMobileAddToBag',
-    'enableShareWishlist', 'hideHeaderInAdmin', 'hideFooterInAdmin',
+    'enableShareWishlist', 'autoRemoveSavedOnPurchase', 'enableEmailOtp',
+    'hideHeaderInAdmin', 'hideFooterInAdmin',
     'hideHeaderInAccount', 'hideFooterInAccount', 'stickyMobileAccountHeader',
     'pageWidths',
   ];

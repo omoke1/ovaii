@@ -27,6 +27,7 @@ import type {
   CategoryRecord,
   CollectionItem,
   CourierPartner,
+  CrmFollowUpTask,
   CustomerAddress,
   CustomerNotification,
   CustomerUser,
@@ -113,6 +114,9 @@ export interface StoreDatabaseState {
   emailTemplates: EmailTemplateRecord[];
   settings: StoreSettings;
   customReviews: Record<string, ReviewItem[]>;
+  crmTasks?: CrmFollowUpTask[];
+  teamDocsMarkdown?: string | null;
+  teamDocsUpdatedAt?: string | null;
   analytics: AnalyticsData & {
     devices: { mobile: number; desktop: number; tablet: number };
     sources: Record<string, { visitors: number; clicks: number }>;
@@ -166,6 +170,7 @@ export function createCleanInitialState(): StoreDatabaseState {
     emailTemplates: structuredClone(INITIAL_EMAIL_TEMPLATES),
     settings: structuredClone(DEFAULT_STORE_SETTINGS),
     customReviews: {},
+    crmTasks: [],
     analytics: structuredClone(ZERO_ANALYTICS),
   };
 }
@@ -269,6 +274,11 @@ function readLocalState(): StoreDatabaseState {
       supportInquiries: Array.isArray(parsed.supportInquiries)
         ? parsed.supportInquiries
         : [],
+      crmTasks: Array.isArray(parsed.crmTasks) ? parsed.crmTasks : [],
+      teamDocsMarkdown:
+        typeof parsed.teamDocsMarkdown === 'string' ? parsed.teamDocsMarkdown : null,
+      teamDocsUpdatedAt:
+        typeof parsed.teamDocsUpdatedAt === 'string' ? parsed.teamDocsUpdatedAt : null,
       settings: {
         ...clean.settings,
         ...(parsed.settings ?? {}),
@@ -485,6 +495,12 @@ async function readSupabaseState(): Promise<StoreDatabaseState> {
         (cfgMap.get('supportInquiries') as SupportInquiry[] | undefined) ?? [],
       customReviews:
         (cfgMap.get('customReviews') as Record<string, ReviewItem[]> | undefined) ?? {},
+      crmTasks:
+        (cfgMap.get('crmTasks') as CrmFollowUpTask[] | undefined) ?? [],
+      teamDocsMarkdown:
+        (cfgMap.get('teamDocsMarkdown') as string | null | undefined) ?? null,
+      teamDocsUpdatedAt:
+        (cfgMap.get('teamDocsUpdatedAt') as string | null | undefined) ?? null,
       analytics:
         (cfgMap.get('analytics') as StoreDatabaseState['analytics'] | undefined) ?? clean.analytics,
       products:
@@ -598,6 +614,9 @@ async function writeSupabaseState(state: StoreDatabaseState): Promise<void> {
     { key: 'dropWaitlist', data: state.dropWaitlist ?? [], updated_at: now },
     { key: 'supportInquiries', data: state.supportInquiries ?? [], updated_at: now },
     { key: 'customReviews', data: state.customReviews, updated_at: now },
+    { key: 'crmTasks', data: state.crmTasks ?? [], updated_at: now },
+    { key: 'teamDocsMarkdown', data: state.teamDocsMarkdown ?? null, updated_at: now },
+    { key: 'teamDocsUpdatedAt', data: state.teamDocsUpdatedAt ?? null, updated_at: now },
     { key: 'analytics', data: state.analytics, updated_at: now },
   ];
 

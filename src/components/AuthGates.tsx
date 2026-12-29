@@ -13,16 +13,23 @@ import { OvaiiSpinner } from './OvaiiSpinner';
 
 interface CustomerAuthGateProps {
   savedCount: number;
+  enableEmailOtp?: boolean;
   onSignIn: (payload: CustomerAccountPayload) => void;
   onNavigate: (route: RoutePath) => void;
 }
 
 export function CustomerAuthGate({
   savedCount,
+  enableEmailOtp = true,
   onSignIn,
   onNavigate,
 }: CustomerAuthGateProps) {
-  const [authMethod, setAuthMethod] = useState<'otp' | 'password'>('otp');
+  const [authMethod, setAuthMethod] = useState<'otp' | 'password'>(
+    enableEmailOtp ? 'otp' : 'password'
+  );
+  useEffect(() => {
+    if (!enableEmailOtp) setAuthMethod('password');
+  }, [enableEmailOtp]);
   const [otpStep, setOtpStep] = useState<'email' | 'code'>('email');
   const [requiresName, setRequiresName] = useState(false);
   const [name, setName] = useState('');
@@ -169,14 +176,18 @@ export function CustomerAuthGate({
           </p>
           <h1 className="text-xl font-extrabold text-neutral-950">
             {authMethod === 'password'
-              ? 'Sign in with backup password'
+              ? enableEmailOtp
+                ? 'Sign in with backup password'
+                : 'Sign in with password'
               : otpStep === 'code'
                 ? 'Enter your verification code'
                 : 'Sign in or join OVAII'}
           </h1>
           <p className="text-xs text-neutral-500">
             {authMethod === 'password'
-              ? 'Optional sign-in for accounts that have set a backup password.'
+              ? enableEmailOtp
+                ? 'Optional sign-in for accounts that have set a backup password.'
+                : 'Enter your account email and password to continue.'
               : otpStep === 'code'
                 ? `We emailed a 6-digit one-time code to ${email.trim().toLowerCase()}.`
                 : `Enter your email to receive a one-time code and access your ${savedCount} saved ${
@@ -342,18 +353,20 @@ export function CustomerAuthGate({
         )}
 
         <div className="pt-4 border-t border-neutral-200 space-y-3 text-center">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMethod((m) => (m === 'otp' ? 'password' : 'otp'));
-              setError(null);
-            }}
-            className="text-xs font-semibold text-neutral-700 hover:text-neutral-950 underline underline-offset-4"
-          >
-            {authMethod === 'otp'
-              ? 'Have a backup password? Sign in with password'
-              : 'Use email verification code (OTP) instead'}
-          </button>
+          {enableEmailOtp && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMethod((m) => (m === 'otp' ? 'password' : 'otp'));
+                setError(null);
+              }}
+              className="text-xs font-semibold text-neutral-700 hover:text-neutral-950 underline underline-offset-4"
+            >
+              {authMethod === 'otp'
+                ? 'Have a backup password? Sign in with password'
+                : 'Use email verification code (OTP) instead'}
+            </button>
+          )}
 
           <div className="flex items-center justify-center gap-4 text-[11px] text-neutral-500 pt-1">
             <button

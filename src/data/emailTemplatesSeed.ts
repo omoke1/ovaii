@@ -50,7 +50,7 @@ export const INITIAL_EMAIL_TEMPLATES: EmailTemplateRecord[] = [
     bodyText:
       'Thank you for joining {{store_name}}. Your account unlocks express guest-free checkout, curated "Pairs Well With" wardrobe matching, and priority access to our weekly Womenswear & Menswear capsules.\n\nAs a welcome gesture, apply code {{discount_code}} at your bag to enjoy complimentary privilege savings on your first order.',
     highlightBoxTitle: 'Member Privilege Code',
-    highlightBoxBody: 'Use {{discount_code}} at checkout for your welcome offer & complimentary tracked shipping over $75.',
+    highlightBoxBody: 'Use {{discount_code}} at checkout for your welcome offer & complimentary tracked shipping when your bag meets the free delivery threshold.',
     ctaLabel: 'Explore New Arrivals',
     ctaUrl: '/new',
     secondaryCtaLabel: 'Complete Your Profile',
@@ -74,12 +74,12 @@ export const INITIAL_EMAIL_TEMPLATES: EmailTemplateRecord[] = [
     headerTheme: 'minimal',
     accentColor: '#000000',
     subject: 'Verify your {{store_name}} email address ({{otp_code}})',
-    preheader: 'Use verification code {{otp_code}} to confirm your email within 15 minutes.',
+    preheader: 'Use verification code {{otp_code}} to confirm your email within 10 minutes.',
     eyebrow: 'ACCOUNT SECURITY',
     headline: 'Confirm Your Email Address',
     greeting: 'Hello {{customer_first_name}},',
     bodyText:
-      'To protect your {{store_name}} account, saved addresses, and order history, please verify this email address using the single-use security code below.\n\nThis code remains active for 15 minutes. If you did not create or update an account, no further action is needed.',
+      'To protect your {{store_name}} account, saved addresses, and order history, please verify this email address using the single-use security code below.\n\nThis code remains active for 10 minutes. If you did not create or update an account, no further action is needed.',
     highlightBoxTitle: 'Security Notice',
     highlightBoxBody: 'Never share your verification code with anyone. {{store_name}} support will never ask for this code.',
     ctaLabel: 'Verify Email Address',
@@ -431,7 +431,7 @@ export const INITIAL_EMAIL_TEMPLATES: EmailTemplateRecord[] = [
     bodyText:
       'We noticed you left a few signature pieces in your {{store_name}} bag. Our small-batch cuts move quickly—especially across Regular, Petite, Tall, and Curve runs.\n\nReturn to your bag in one click and enter {{discount_code}} at checkout for an exclusive incentive.',
     highlightBoxTitle: 'Limited Stock Reminder',
-    highlightBoxBody: 'Use code {{discount_code}} at checkout · Free standard shipping automatically unlocked over $75.',
+    highlightBoxBody: 'Use code {{discount_code}} at checkout · Free standard shipping automatically unlocked at the free delivery threshold.',
     ctaLabel: 'Return to My Bag',
     ctaUrl: '/bag',
     footerNote: 'You received this reminder because you started checkout on {{store_name}}.',

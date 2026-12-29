@@ -43,7 +43,7 @@ export function ExitIntentPopup({
   const canAutoTrigger = useCallback((): boolean => {
     if (!config.enabled) return false;
     if (triggeredInSessionRef.current) return false;
-    if (route === 'admin' || route === 'checkout') return false;
+    if (route === 'admin' || route === 'docs' || route === 'checkout') return false;
     const minReadyAt = mountedAtRef.current + Math.max(0, config.delaySeconds) * 1000;
     if (Date.now() < minReadyAt) return false;
 

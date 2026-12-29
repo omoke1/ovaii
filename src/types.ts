@@ -31,6 +31,7 @@ export type RoutePath =
   | 'account'
   | 'track'
   | 'admin'
+  | 'docs'
   | 'brands'
   | 'collections'
   | 'faq'
@@ -200,6 +201,7 @@ export interface OrderRecord {
   packageWeightKg?: number;
   dispatchNote?: string;
   notes?: string;
+  internalNotes?: string;
   trackingEvents?: TrackingEvent[];
 }
 
@@ -243,6 +245,60 @@ export interface CustomerUser {
   joinedAt: string;
   preferredDept: Department;
   emailVerified?: boolean;
+  crmTags?: string[];
+}
+
+export type CrmSegmentId = 'vip' | 'repeat' | 'first_time' | 'at_risk' | 'leads';
+
+export interface CrmFollowUpTask {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerEmail: string;
+  note: string;
+  dueDate: string; // YYYY-MM-DD
+  assignedTo: string;
+  done: boolean;
+  createdAtIso: string;
+  completedAtIso?: string;
+}
+
+export interface CrmCustomerSummary {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  tier: 'Standard' | 'VIP';
+  status: 'Active' | 'Suspended';
+  ordersCount: number;
+  totalSpend: number;
+  avgOrderValue: number;
+  joinedAt: string;
+  lastOrderAtIso?: string;
+  daysSinceLastOrder?: number;
+  preferredDept: Department;
+  emailVerified?: boolean;
+  crmTags: string[];
+  notes: string;
+  segments: CrmSegmentId[];
+  openTasksCount: number;
+}
+
+export interface CrmHighIntentLead {
+  id: string;
+  email: string;
+  sources: Array<'newsletter' | 'abandoned_cart' | 'restock_alert'>;
+  lastActivityAt: string;
+}
+
+export interface CrmTimelineEvent {
+  id: string;
+  kind: 'order' | 'return' | 'support' | 'cart' | 'restock' | 'newsletter' | 'task';
+  title: string;
+  detail: string;
+  dateLabel: string;
+  status?: string;
+  sortTs: number;
 }
 
 export interface CollectionItem {
@@ -482,6 +538,8 @@ export interface StoreSettings {
   lowStockThreshold?: number;
   enableFlyAnimations?: boolean;
   enableStickyMobileAddToBag?: boolean;
+  autoRemoveSavedOnPurchase?: boolean;
+  enableEmailOtp?: boolean;
   enableShareWishlist?: boolean;
   hideHeaderInAdmin?: boolean;
   hideFooterInAdmin?: boolean;
@@ -560,7 +618,8 @@ export interface NotificationDispatch {
     | 'shipped'
     | 'delivered'
     | 'return_update'
-    | 'test_email';
+    | 'test_email'
+    | 'crm_email';
   channel: 'email' | 'whatsapp';
   recipientName: string;
   recipientEmail?: string;

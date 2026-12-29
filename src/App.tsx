@@ -24,6 +24,9 @@ const AccountPage = lazy(() =>
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
+const AdminDocsPage = lazy(() =>
+  import('./components/AdminDocsPage').then((m) => ({ default: m.AdminDocsPage }))
+);
 const BlogPage = lazy(() =>
   import('./components/BlogPage').then((m) => ({ default: m.BlogPage }))
 );
@@ -155,6 +158,7 @@ function parseLocation(): {
   if (path.endsWith('/account')) return { route: 'account' };
   if (path.endsWith('/track')) return { route: 'track' };
   if (path.endsWith('/admin')) return { route: 'admin' };
+  if (path.endsWith('/docs')) return { route: 'docs' };
   if (path.endsWith('/brands')) return { route: 'brands' };
   if (path.endsWith('/collections')) return { route: 'collections' };
   if (path.endsWith('/faq')) return { route: 'faq', pageSlug: 'faq' };
@@ -956,6 +960,24 @@ export default function App() {
     []
   );
 
+  const removePurchasedFromSaved = useCallback(
+    (order: OrderRecord) => {
+      if (settings.autoRemoveSavedOnPurchase === false) return;
+      const purchasedIds = new Set(
+        (order.items ?? []).map((it) => it.productId).filter(Boolean)
+      );
+      if (purchasedIds.size === 0) return;
+      const current = savedIdsRef.current;
+      const next = current.filter((id) => !purchasedIds.has(id));
+      if (next.length === current.length) return;
+      setSavedIds(next);
+      if (isSignedIn) {
+        void api.saveCustomerSavedIds(next).catch(() => {});
+      }
+    },
+    [isSignedIn, settings.autoRemoveSavedOnPurchase]
+  );
+
   const handlePlaceOrder = useCallback(
     (order: OrderRecord, _emailDelivery: EmailDeliveryResult) => {
       setOrders((prev) => [order, ...prev]);
@@ -983,6 +1005,7 @@ export default function App() {
           };
         })
       );
+      removePurchasedFromSaved(order);
       setBag([]);
       setPromoApplied(false);
       setAppliedPromo(null);
@@ -992,16 +1015,24 @@ export default function App() {
           .then((payload) => {
             setOrders(payload.orders);
             setNotifications(payload.notifications);
+            if (Array.isArray(payload.savedIds)) {
+              const purchasedIds =
+                settings.autoRemoveSavedOnPurchase === false
+                  ? new Set<string>()
+                  : new Set((order.items ?? []).map((it) => it.productId).filter(Boolean));
+              setSavedIds(payload.savedIds.filter((id) => !purchasedIds.has(id)));
+            }
           })
           .catch(() => {});
       }
       showToast(`Order #${order.orderNumber} confirmed`);
     },
-    [isSignedIn, showToast]
+    [isSignedIn, removePurchasedFromSaved, settings.autoRemoveSavedOnPurchase, showToast]
   );
 
   const handleStripeConfirmed = useCallback(
     (order: OrderRecord) => {
+      removePurchasedFromSaved(order);
       setBag([]);
       setPromoApplied(false);
       setAppliedPromo(null);
@@ -1017,12 +1048,19 @@ export default function App() {
           .then((payload) => {
             setOrders(payload.orders);
             setNotifications(payload.notifications);
+            if (Array.isArray(payload.savedIds)) {
+              const purchasedIds =
+                settings.autoRemoveSavedOnPurchase === false
+                  ? new Set<string>()
+                  : new Set((order.items ?? []).map((it) => it.productId).filter(Boolean));
+              setSavedIds(payload.savedIds.filter((id) => !purchasedIds.has(id)));
+            }
           })
           .catch(() => {});
       }
       showToast(`Payment confirmed for order #${order.orderNumber}`);
     },
-    [isSignedIn, showToast]
+    [isSignedIn, removePurchasedFromSaved, settings.autoRemoveSavedOnPurchase, showToast]
   );
 
   const handleAddReview = useCallback(
@@ -1885,14 +1923,17 @@ export default function App() {
   const bagCount = useMemo(() => bag.reduce((sum, item) => sum + item.quantity, 0), [bag]);
 
   const showGlobalSearch =
-    searchQuery.trim().length > 0 && !['women', 'men', 'new', 'sale', 'admin'].includes(route);
+    searchQuery.trim().length > 0 && !['women', 'men', 'new', 'sale', 'admin', 'docs'].includes(route);
 
   const isAdminRoute = route === 'admin';
+  const isDocsRoute = route === 'docs';
   const isAccountRoute = route === 'account';
   const showStorefrontHeader =
+    !isDocsRoute &&
     !(isAdminRoute && (settings.hideHeaderInAdmin ?? true)) &&
     !(isAccountRoute && (settings.hideHeaderInAccount ?? true));
   const showStorefrontFooter =
+    !isDocsRoute &&
     !(isAdminRoute && (settings.hideFooterInAdmin ?? true)) &&
     !(isAccountRoute && (settings.hideFooterInAccount ?? true));
 
@@ -2209,6 +2250,7 @@ export default function App() {
           ) : (
             <CustomerAuthGate
               savedCount={savedIds.length}
+              enableEmailOtp={settings.enableEmailOtp !== false}
               onSignIn={handleCustomerSignIn}
               onNavigate={(next) => navigate(next)}
             />
@@ -2365,6 +2407,42 @@ export default function App() {
               onNavigate={(next) => navigate(next)}
             />
           )
+        ) : route === 'docs' ? (
+          adminSession ? (
+            <Suspense
+              fallback={
+                <div className="bg-[#f4f4f4] min-h-screen flex items-center justify-center px-4">
+                  <OvaiiSpinner size="lg" />
+                </div>
+              }
+            >
+              <AdminDocsPage
+                adminSession={adminSession}
+                onAdminSignOut={() => {
+                  setAdminToken(null);
+                  setAdminSession(null);
+                  showToast('Signed out of Owner Docs');
+                }}
+                onNavigate={(next) => navigate(next)}
+              />
+            </Suspense>
+          ) : (
+            <AdminAuthGate
+              onSignIn={(session) => {
+                setAdminSession(session);
+                setAdminWorkspaceLoading(true);
+                hydrateAdminWorkspace()
+                  .then(() => {
+                    showToast(`Signed in as ${session.name} (${session.role})`);
+                  })
+                  .catch(() => {})
+                  .finally(() => {
+                    setAdminWorkspaceLoading(false);
+                  });
+              }}
+              onNavigate={(next) => navigate(next)}
+            />
+          )
         ) : route === 'brands' ? (
           <BrandsPage
             products={products}
@@ -2514,7 +2592,7 @@ export default function App() {
       />
 
       <SupportWidget
-        hidden={route === 'admin' || settings.enableSupportWidget === false}
+        hidden={route === 'admin' || route === 'docs' || settings.enableSupportWidget === false}
         label={settings.supportWidgetLabel}
         defaultName={isSignedIn ? profile.name : ''}
         defaultEmail={isSignedIn ? profile.email : ''}

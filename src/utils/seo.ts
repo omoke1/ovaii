@@ -263,10 +263,20 @@ export function applyRouteSeo({
       title: `Saved Items & Wishlist | ${storeName}`,
       desc: `Keep track of your favourite fashion pieces and restock alerts at ${storeName}.`,
     },
+    admin: {
+      title: `Admin Portal | ${storeName}`,
+      desc: `Private staff administration portal for ${storeName}.`,
+    },
+    docs: {
+      title: `Owner Handover Docs | ${storeName}`,
+      desc: `Private owner and team documentation for ${storeName}.`,
+    },
   };
 
+  const isPrivateRoute = route === 'admin' || route === 'docs';
   const meta = routeMeta[route] ?? routeMeta.home!;
   document.title = meta.title;
+  upsertMeta('name', 'robots', isPrivateRoute ? 'noindex, nofollow' : 'index, follow');
   upsertMeta('name', 'description', meta.desc);
   upsertMeta('property', 'og:type', 'website');
   upsertMeta('property', 'og:title', meta.title);
@@ -279,6 +289,11 @@ export function applyRouteSeo({
   upsertMeta('name', 'twitter:description', meta.desc);
   upsertMeta('name', 'twitter:image', defaultImage);
   upsertCanonical(canonicalUrl);
+
+  if (isPrivateRoute) {
+    document.getElementById(JSON_LD_ID)?.remove();
+    return;
+  }
 
   setJsonLd({
     '@context': 'https://schema.org',

@@ -454,7 +454,7 @@ export function CheckoutPage({
             </div>
           </div>
 
-          {!isSignedIn && onCustomerSignIn && otpStage !== 'verified' && (
+          {!isSignedIn && onCustomerSignIn && otpStage !== 'verified' && settings.enableEmailOtp !== false && (
             <div className="bg-neutral-50 border border-neutral-300 p-4 sm:p-5 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
