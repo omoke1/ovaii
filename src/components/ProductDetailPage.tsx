@@ -158,6 +158,12 @@ export function ProductDetailPage({
   );
 
   const displayedReviewCount = product.reviewCount + customReviews.length;
+  const displayedRating = useMemo(() => {
+    if (customReviews.length === 0) return product.rating;
+    const baseTotal = product.rating * product.reviewCount;
+    const customTotal = customReviews.reduce((sum, r) => sum + (Number(r.rating) || 0), 0);
+    return displayedReviewCount > 0 ? (baseTotal + customTotal) / displayedReviewCount : 0;
+  }, [customReviews, displayedReviewCount, product.rating, product.reviewCount]);
 
   const lookProducts = useMemo(
     () =>
@@ -448,18 +454,20 @@ export function ProductDetailPage({
                 {product.title}
               </h1>
 
-              {/* Price block matching screenshot */}
+              {/* Price block following active global currency */}
               <div className="mt-3 tabular-nums">
                 <p
                   className={`text-lg font-extrabold ${
                     isSale ? 'text-[#d01345]' : 'text-neutral-950'
                   }`}
                 >
-                  {isSale ? `Now $${product.price.toFixed(2)}` : `$${product.price.toFixed(2)}`}
+                  {isSale
+                    ? `Now ${formatMoney(product.price, settings.currency, settings.exchangeRates)}`
+                    : formatMoney(product.price, settings.currency, settings.exchangeRates)}
                 </p>
                 {isSale && (
                   <p className="text-xs text-neutral-600 mt-0.5">
-                    Was ${product.originalPrice!.toFixed(2)} (-{discountPct}%)
+                    Was {formatMoney(product.originalPrice!, settings.currency, settings.exchangeRates)} (-{discountPct}%)
                   </p>
                 )}
               </div>
@@ -479,7 +487,7 @@ export function ProductDetailPage({
                     <Star
                       key={star}
                       className={`w-3.5 h-3.5 ${
-                        star <= Math.round(product.rating)
+                        star <= Math.round(displayedRating)
                           ? 'fill-neutral-950 text-neutral-950'
                           : 'text-neutral-300'
                       }`}
@@ -487,7 +495,7 @@ export function ProductDetailPage({
                   ))}
                 </span>
                 <span className="font-bold text-neutral-950 tabular-nums">
-                  {product.rating.toFixed(1)}
+                  {displayedRating.toFixed(1)}
                 </span>
                 <span className="text-neutral-500 tabular-nums">
                   ({displayedReviewCount})
@@ -824,7 +832,7 @@ export function ProductDetailPage({
               </h2>
               <div className="mt-2 flex items-center gap-3">
                 <span className="text-3xl font-extrabold tabular-nums text-neutral-950">
-                  {product.rating.toFixed(1)}
+                  {displayedRating.toFixed(1)}
                 </span>
                 <div>
                   <div className="flex items-center gap-0.5">
@@ -832,7 +840,7 @@ export function ProductDetailPage({
                       <Star
                         key={star}
                         className={`w-4 h-4 ${
-                          star <= Math.round(product.rating)
+                          star <= Math.round(displayedRating)
                             ? 'fill-neutral-950 text-neutral-950'
                             : 'text-neutral-300'
                         }`}
@@ -840,7 +848,7 @@ export function ProductDetailPage({
                     ))}
                   </div>
                   <p className="text-xs text-neutral-500 mt-0.5 tabular-nums">
-                    Based on {displayedReviewCount} reviews
+                    Based on {displayedReviewCount} {displayedReviewCount === 1 ? 'review' : 'reviews'}
                   </p>
                 </div>
               </div>

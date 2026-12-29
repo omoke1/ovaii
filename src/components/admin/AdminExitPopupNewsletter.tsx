@@ -249,9 +249,10 @@ export function AdminExitPopupNewsletter({
   };
 
   const handleExportCsv = () => {
+    const rowsToExport = filteredSubscribers;
     const rows = [
       ['Email', 'Source', 'Status', 'Subscribed At'],
-      ...subscribers.map((s) => [s.email, s.source, s.status, s.subscribedAt]),
+      ...rowsToExport.map((s) => [s.email, s.source, s.status, s.subscribedAt]),
     ];
     const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -261,7 +262,7 @@ export function AdminExitPopupNewsletter({
     a.download = `ovaii-newsletter-subscribers-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    flashSaved('Exported newsletter CSV');
+    flashSaved(`Exported ${rowsToExport.length} subscriber${rowsToExport.length === 1 ? '' : 's'} to CSV`);
   };
 
   return (
@@ -736,12 +737,12 @@ export function AdminExitPopupNewsletter({
             </div>
             <button
               type="button"
-              disabled={subscribers.length === 0}
+              disabled={filteredSubscribers.length === 0}
               onClick={handleExportCsv}
               className="h-9 px-3.5 border border-neutral-300 hover:border-neutral-950 disabled:opacity-50 text-xs font-bold inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              Export CSV
+              Export CSV ({filteredSubscribers.length})
             </button>
           </div>
         </div>

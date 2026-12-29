@@ -246,7 +246,7 @@ const WOMEN_SUBNAV: SubnavItem[] = [
         { label: 'Petite tops', route: 'women', category: 'Tops & Knitwear', fit: 'Petite' },
       ],
       tiles: [
-        { label: 'Skater Tee $17.35', image: EDITORIAL_IMAGES.skaterTeeBlack, route: 'product' },
+        { label: 'Skater Tee Drop', image: EDITORIAL_IMAGES.skaterTeeBlack, route: 'product' },
         { label: 'ovaii design', image: LABEL_IMAGES.ovaii, route: 'women', category: 'Tops & Knitwear' },
       ],
     },

@@ -14,7 +14,7 @@ import {
   PARTNER_BRANDS,
   WOMEN_CATEGORIES,
 } from '../data/catalog';
-import { containerWidthClass } from '../utils/layout';
+import { containerWidthClass, formatMoney } from '../utils/layout';
 import type {
   Category,
   CategoryRecord,
@@ -56,6 +56,7 @@ interface CarouselRow {
 
 function CategoryCarousel({
   row,
+  settings,
   savedIds,
   onToggleSave,
   onSelectProduct,
@@ -63,6 +64,7 @@ function CategoryCarousel({
   widthClass,
 }: {
   row: CarouselRow;
+  settings: StoreSettings;
   savedIds: string[];
   onToggleSave: (id: string) => void;
   onSelectProduct: (product: Product) => void;
@@ -135,10 +137,10 @@ function CategoryCarousel({
                       product.originalPrice ? 'text-[#d01345]' : 'text-neutral-950'
                     }`}
                   >
-                    ${product.price.toFixed(2)}
+                    {formatMoney(product.price, settings.currency, settings.exchangeRates)}
                     {product.originalPrice && (
                       <span className="ml-2 text-xs font-normal text-neutral-500 line-through">
-                        ${product.originalPrice.toFixed(2)}
+                        {formatMoney(product.originalPrice, settings.currency, settings.exchangeRates)}
                       </span>
                     )}
                   </span>
@@ -468,6 +470,7 @@ export function DepartmentView({
             <CategoryCarousel
               key={row.id}
               row={row}
+              settings={settings}
               savedIds={savedIds}
               onToggleSave={onToggleSave}
               onSelectProduct={onSelectProduct}
