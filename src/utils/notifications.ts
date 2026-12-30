@@ -38,8 +38,26 @@ export function buildMailtoUrl(to: string, subject: string, body: string): strin
 
 export function buildWhatsAppUrl(phone: string | undefined, message: string): string {
   const digits = (phone || '').replace(/[^0-9]/g, '');
-  const base = digits ? `https://wa.me/${digits}` : 'https://wa.me/';
-  return `${base}?text=${encodeURIComponent(message)}`;
+  if (!digits) return '';
+  return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+}
+
+export function getStoreWhatsAppNumber(settings: StoreSettings): string {
+  return (settings.whatsappNumber?.trim() || settings.storePhone?.trim() || '');
+}
+
+export function resolveStoreWhatsAppUrl(
+  settings: StoreSettings,
+  messageOverride?: string
+): string {
+  if (settings.whatsappEnabled === false) return '';
+  const phone = getStoreWhatsAppNumber(settings);
+  if (!phone) return '';
+  const message =
+    messageOverride?.trim() ||
+    settings.whatsappDefaultGreeting?.trim() ||
+    `Hi ${settings.storeName || 'Support'}, I have a question.`;
+  return buildWhatsAppUrl(phone, message);
 }
 
 export function formatOrderInvoiceText(order: OrderRecord, settings: StoreSettings): string {
@@ -147,19 +165,23 @@ export function createOrderDispatches(
       actionUrl: buildMailtoUrl(order.email, emailSubject, emailBody),
       createdAt: timestamp,
     },
-    {
-      id: `${idBase}-wa`,
-      event,
-      channel: 'whatsapp',
-      recipientName: order.customerName,
-      recipientEmail: order.email,
-      recipientPhone: order.phone ?? settings.storePhone,
-      orderNumber: order.orderNumber,
-      subject: emailSubject,
-      body: emailBody,
-      actionUrl: buildWhatsAppUrl(order.phone ?? settings.storePhone, emailBody),
-      createdAt: timestamp,
-    },
+    ...(settings.whatsappEnabled !== false && (order.phone || getStoreWhatsAppNumber(settings))
+      ? [
+          {
+            id: `${idBase}-wa`,
+            event,
+            channel: 'whatsapp' as const,
+            recipientName: order.customerName,
+            recipientEmail: order.email,
+            recipientPhone: order.phone || getStoreWhatsAppNumber(settings),
+            orderNumber: order.orderNumber,
+            subject: emailSubject,
+            body: emailBody,
+            actionUrl: buildWhatsAppUrl(order.phone || getStoreWhatsAppNumber(settings), emailBody),
+            createdAt: timestamp,
+          },
+        ]
+      : []),
   ];
 }
 
@@ -215,19 +237,23 @@ export function createReturnDispatches(
       actionUrl: buildMailtoUrl(req.email, subject, body),
       createdAt: timestamp,
     },
-    {
-      id: `${idBase}-wa`,
-      event: 'return_update',
-      channel: 'whatsapp',
-      recipientName: req.customerName,
-      recipientEmail: req.email,
-      recipientPhone: settings.storePhone,
-      orderNumber: req.orderNumber,
-      subject,
-      body,
-      actionUrl: buildWhatsAppUrl(settings.storePhone, body),
-      createdAt: timestamp,
-    },
+    ...(settings.whatsappEnabled !== false && getStoreWhatsAppNumber(settings)
+      ? [
+          {
+            id: `${idBase}-wa`,
+            event: 'return_update' as const,
+            channel: 'whatsapp' as const,
+            recipientName: req.customerName,
+            recipientEmail: req.email,
+            recipientPhone: getStoreWhatsAppNumber(settings),
+            orderNumber: req.orderNumber,
+            subject,
+            body,
+            actionUrl: buildWhatsAppUrl(getStoreWhatsAppNumber(settings), body),
+            createdAt: timestamp,
+          },
+        ]
+      : []),
   ];
 }
 

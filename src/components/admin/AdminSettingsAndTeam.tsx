@@ -462,6 +462,80 @@ export function AdminSettingsPage({
             />
             Store active (accepting orders)
           </label>
+
+          <div className="pt-4 mt-2 border-t border-neutral-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-[0.06em] text-neutral-950">
+                  WhatsApp Support
+                </h3>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Powers all click-to-chat WhatsApp buttons on the Account page, Help pages, and Checkout receipts.
+                </p>
+              </div>
+              {settings.whatsappEnabled !== false && (settings.whatsappNumber?.trim() || settings.storePhone?.trim()) && (
+                <a
+                  href={`https://wa.me/${(settings.whatsappNumber?.trim() || settings.storePhone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                    settings.whatsappDefaultGreeting?.trim() ||
+                      `Hi ${settings.storeName || 'Support'}, I have a question.`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-8 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] text-[11px] font-bold inline-flex items-center"
+                >
+                  Test WhatsApp link
+                </a>
+              )}
+            </div>
+            <label className="flex items-center gap-2.5 text-sm font-semibold">
+              <input
+                type="checkbox"
+                checked={settings.whatsappEnabled ?? true}
+                onChange={(e) => {
+                  onUpdateSettings({ whatsappEnabled: e.target.checked });
+                  flashSaved(
+                    e.target.checked
+                      ? 'WhatsApp support enabled'
+                      : 'WhatsApp support hidden'
+                  );
+                }}
+                className="w-4 h-4 accent-neutral-950"
+              />
+              Show WhatsApp support &amp; receipt buttons
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <label className="block">
+                <span className="text-xs font-bold text-neutral-700">
+                  WhatsApp Business number (optional)
+                </span>
+                <input
+                  type="text"
+                  value={settings.whatsappNumber ?? ''}
+                  onChange={(e) => onUpdateSettings({ whatsappNumber: e.target.value })}
+                  placeholder="Include country code (e.g. +234... or +44...)"
+                  className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
+                />
+                <span className="text-[11px] text-neutral-500 mt-1 block">
+                  Leave blank to use your main Store Phone number above.
+                </span>
+              </label>
+              <label className="block">
+                <span className="text-xs font-bold text-neutral-700">
+                  Default WhatsApp greeting
+                </span>
+                <input
+                  type="text"
+                  value={settings.whatsappDefaultGreeting ?? ''}
+                  onChange={(e) => onUpdateSettings({ whatsappDefaultGreeting: e.target.value })}
+                  placeholder={`Hi ${settings.storeName || 'Support'}, I have a question.`}
+                  className="mt-1 w-full h-10 px-3 border border-neutral-300 text-sm"
+                />
+                <span className="text-[11px] text-neutral-500 mt-1 block">
+                  Pre-filled message when a shopper taps WhatsApp support.
+                </span>
+              </label>
+            </div>
+          </div>
         </section>
       )}
 

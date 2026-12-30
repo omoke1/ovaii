@@ -540,6 +540,9 @@ export interface StoreSettings {
   enableStickyMobileAddToBag?: boolean;
   autoRemoveSavedOnPurchase?: boolean;
   enableEmailOtp?: boolean;
+  whatsappEnabled?: boolean;
+  whatsappNumber?: string;
+  whatsappDefaultGreeting?: string;
   enableShareWishlist?: boolean;
   hideHeaderInAdmin?: boolean;
   hideFooterInAdmin?: boolean;

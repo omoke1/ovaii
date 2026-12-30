@@ -5153,6 +5153,7 @@ async function startServer(): Promise<void> {
     'lookbookDefaultDiscountPercent', 'showFreeShippingBar', 'showLowStockBadges',
     'lowStockThreshold', 'enableFlyAnimations', 'enableStickyMobileAddToBag',
     'enableShareWishlist', 'autoRemoveSavedOnPurchase', 'enableEmailOtp',
+    'whatsappEnabled', 'whatsappNumber', 'whatsappDefaultGreeting',
     'hideHeaderInAdmin', 'hideFooterInAdmin',
     'hideHeaderInAccount', 'hideFooterInAccount', 'stickyMobileAccountHeader',
     'pageWidths',

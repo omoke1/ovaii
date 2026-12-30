@@ -9,6 +9,7 @@ import type {
   StoreSettings,
 } from '../types';
 import { formatMoney } from '../utils/layout';
+import { resolveStoreWhatsAppUrl } from '../utils/notifications';
 import { ProductCard } from './ProductCard';
 import { SmartImage } from './SmartImage';
 
@@ -415,15 +416,17 @@ export function InfoPolicyPage({
               <Mail className="w-3.5 h-3.5" />
               {settings.storeEmail}
             </a>
-            <a
-              href={`https://wa.me/${(settings.storePhone || '+442079460821').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(`Hi ${settings.storeName} Support, I have a question.`)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 font-bold text-[#018849] hover:underline"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              WhatsApp support
-            </a>
+            {resolveStoreWhatsAppUrl(settings) && (
+              <a
+                href={resolveStoreWhatsAppUrl(settings)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-bold text-[#018849] hover:underline"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                WhatsApp support
+              </a>
+            )}
           </div>
         </div>
       </div>

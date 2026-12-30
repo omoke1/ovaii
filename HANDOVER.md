@@ -250,7 +250,7 @@ Go to **Administration → Settings**. Every tab controls a different part of th
 
 | Settings Tab | What You Manage Here |
 | :--- | :--- |
-| **General** | Store name, support email, store address, default currency, **GBP & NGN exchange rates**, and **Store Active** (pause/resume accepting orders) |
+| **General** | Store name, support email, store address, default currency, **GBP & NGN exchange rates**, **Store Active** (pause/resume accepting orders), and **WhatsApp Support** (turn WhatsApp buttons on/off, set a dedicated WhatsApp Business number, customize the default greeting message, and test the link) |
 | **Storefront** | Promo banner text/code/percentage, full-width vs. contained layout, recommended product count & columns, low-stock badges & thresholds, animations on/off, Support Widget toggle, **Enable PWA App Banner**, and **Auto-remove purchased items from Saved Items** (on by default—removes bought items once an order is confirmed) |
 | **Payments** | Stripe and Paystack checkout options and payment mode controls |
 | **Shipping** | Free delivery threshold, standard shipping fee, express next-day fee, and courier setup |

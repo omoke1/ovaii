@@ -572,18 +572,21 @@ export function CheckoutPage({
               <Mail className="w-3.5 h-3.5" />
               Email Receipt
             </a>
-            <a
-              href={buildWhatsAppUrl(
-                settings.storePhone,
-                formatOrderInvoiceText(confirmedOrder, settings)
+            {settings.whatsappEnabled !== false &&
+              (settings.whatsappNumber?.trim() || settings.storePhone?.trim()) && (
+                <a
+                  href={buildWhatsAppUrl(
+                    settings.whatsappNumber?.trim() || settings.storePhone,
+                    formatOrderInvoiceText(confirmedOrder, settings)
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="h-10 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  WhatsApp Receipt
+                </a>
               )}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-10 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] text-xs font-bold inline-flex items-center justify-center gap-1.5"
-            >
-              <MessageCircle className="w-3.5 h-3.5" />
-              WhatsApp Receipt
-            </a>
             <button
               type="button"
               onClick={() => downloadOrderInvoiceFile(confirmedOrder, settings)}

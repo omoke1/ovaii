@@ -26,7 +26,7 @@ import {
   getOrderStatusBadgeClass,
   normalizeOrderStatus,
 } from '../utils/layout';
-import { downloadOrderInvoiceFile } from '../utils/notifications';
+import { downloadOrderInvoiceFile, resolveStoreWhatsAppUrl } from '../utils/notifications';
 import type {
   Colourway,
   CustomerAddress,
@@ -210,9 +210,12 @@ export function AccountPage({
 
   const firstName = profile.name.trim().split(' ')[0] || 'there';
 
-  const whatsappUrl = `https://wa.me/${(settings.storePhone || '+442079460821').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-    `Hi OVAII Support, I need help with my account (${profile.email}).`
-  )}`;
+  const whatsappUrl = resolveStoreWhatsAppUrl(
+    settings,
+    settings.whatsappDefaultGreeting?.trim()
+      ? `${settings.whatsappDefaultGreeting.trim()} (${profile.email})`
+      : `Hi ${settings.storeName || 'Support'}, I need help with my account (${profile.email}).`
+  );
 
   // Redirect notice when signed out
   if (!isSignedIn) {
@@ -399,15 +402,17 @@ export function AccountPage({
                     <ExternalLink className="w-4 h-4 shrink-0" />
                     <span>View Storefront</span>
                   </button>
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-[#018849] hover:bg-white transition-colors"
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    <span>WhatsApp support</span>
-                  </a>
+                  {whatsappUrl && (
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-xs font-semibold text-[#018849] hover:bg-white transition-colors"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>WhatsApp support</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -497,18 +502,20 @@ export function AccountPage({
                     <ExternalLink className="w-4 h-4 shrink-0" />
                     {!collapsed && <span className="truncate">View Storefront</span>}
                   </button>
-                  <a
-                    href={whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={collapsed ? 'WhatsApp support' : undefined}
-                    className={`w-full flex items-center py-2 text-xs font-semibold text-[#018849] hover:bg-[#f4fbf7] transition-colors ${
-                      collapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'
-                    }`}
-                  >
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                    {!collapsed && <span className="truncate">WhatsApp support</span>}
-                  </a>
+                  {whatsappUrl && (
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={collapsed ? 'WhatsApp support' : undefined}
+                      className={`w-full flex items-center py-2 text-xs font-semibold text-[#018849] hover:bg-[#f4fbf7] transition-colors ${
+                        collapsed ? 'justify-center px-0' : 'gap-2.5 px-3.5'
+                      }`}
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      {!collapsed && <span className="truncate">WhatsApp support</span>}
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={() => onSetSignedIn(false)}
@@ -739,15 +746,17 @@ export function AccountPage({
                           {q.label}
                         </button>
                       ))}
-                      <a
-                        href={whatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full h-9 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] font-bold flex items-center gap-2 transition-colors"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        WhatsApp customer care
-                      </a>
+                      {whatsappUrl && (
+                        <a
+                          href={whatsappUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-full h-9 px-3 border border-[#018849] text-[#018849] hover:bg-[#f4fbf7] font-bold flex items-center gap-2 transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          WhatsApp customer care
+                        </a>
+                      )}
                     </div>
                   </section>
                 </div>
