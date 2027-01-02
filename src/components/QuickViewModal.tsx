@@ -44,11 +44,16 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
 
   useEffect(() => {
     if (!product) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [product, onClose]);
 
   if (!product) return null;
@@ -60,7 +65,9 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
     ? getVariantStock(product, activeColour.id, selectedSize)
     : product.stock;
   const hasFutureDrop =
-    Boolean(product.dropDateIso) && Number.isFinite(Date.parse(product.dropDateIso!)) && Date.parse(product.dropDateIso!) > Date.now();
+    Boolean(product.dropDateIso) &&
+    Number.isFinite(Date.parse(product.dropDateIso!)) &&
+    Date.parse(product.dropDateIso!) > Date.now();
   const isOutOfStock = availableStock <= 0 && !product.isPreOrder;
 
   const handleAdd = () => {
@@ -75,60 +82,86 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
     window.setTimeout(() => setAddedFeedback(false), 1600);
   };
 
+  const stockLabel = product.isPreOrder
+    ? 'Pre-order open'
+    : availableStock <= 0
+      ? 'Sold out'
+      : availableStock <= 3
+        ? `Only ${availableStock} left`
+        : 'In stock';
+
   return (
     <div
-      className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4 anim-backdrop"
+      className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-3 sm:p-4 anim-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={`Quick view: ${product.title}`}
       onClick={onClose}
     >
       <div
-        className="bg-white w-full max-w-3xl max-h-[90vh] overflow-y-auto grid grid-cols-1 md:grid-cols-2 shadow-2xl border border-neutral-200 relative anim-modal"
+        className="bg-white w-full max-w-[360px] sm:max-w-[400px] md:max-w-[600px] max-h-[85dvh] overflow-y-auto overscroll-contain grid grid-cols-1 md:grid-cols-[240px_1fr] shadow-2xl border border-neutral-200 relative anim-modal"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
           aria-label="Close quick view"
-          className="absolute top-3 right-3 z-10 w-8 h-8 flex items-center justify-center bg-white/95 border border-neutral-200 text-neutral-900 hover:bg-neutral-950 hover:text-white transition-colors cursor-pointer"
+          className="absolute top-2.5 right-2.5 z-10 w-7 h-7 flex items-center justify-center bg-white/95 border border-neutral-200 text-neutral-900 hover:bg-neutral-950 hover:text-white transition-colors cursor-pointer"
         >
-          <X className="w-4 h-4" />
+          <X className="w-3.5 h-3.5" />
         </button>
 
-        {/* Image */}
-        <div className="bg-neutral-100 relative aspect-[4/5] md:aspect-auto md:min-h-[420px] overflow-hidden">
+        {/* Desktop Image */}
+        <div className="hidden md:block bg-neutral-100 relative overflow-hidden min-h-[340px]">
           <img
             src={displayImage.src}
             alt={product.alt || product.title}
             className="w-full h-full object-cover"
           />
           {product.isPreOrder && (
-            <span className="absolute top-3 left-3 bg-neutral-950 text-white px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-[0.12em]">
+            <span className="absolute top-2.5 left-2.5 bg-neutral-950 text-white px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.12em]">
               Pre-Order
             </span>
           )}
         </div>
 
         {/* Details */}
-        <div className="p-6 flex flex-col justify-between gap-5">
-          <div className="space-y-4">
-            <div>
-              <p className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-neutral-500">
-                {product.brand}
-              </p>
-              <h2 className="text-xl font-extrabold tracking-tight text-neutral-950 mt-1">
-                {product.title}
-              </h2>
-              <div className="flex items-baseline gap-2.5 mt-2">
-                <span className="text-lg font-extrabold text-neutral-950">
-                  {formatMoney(product.price, currency)}
-                </span>
-                {product.originalPrice && product.originalPrice > product.price && (
-                  <span className="text-sm text-neutral-400 line-through">
-                    {formatMoney(product.originalPrice, currency)}
+        <div className="p-4 sm:p-5 flex flex-col justify-between gap-3.5">
+          <div className="space-y-3">
+            {/* Compact header: thumbnail beside info on mobile, stacked on desktop */}
+            <div className="flex items-start gap-3 md:block pr-7">
+              <div className="w-20 h-[104px] shrink-0 bg-neutral-100 relative overflow-hidden md:hidden">
+                <img
+                  src={displayImage.src}
+                  alt={product.alt || product.title}
+                  className="w-full h-full object-cover"
+                />
+                {product.isPreOrder && (
+                  <span className="absolute top-1 left-1 bg-neutral-950 text-white px-1.5 py-0.5 text-[8px] font-extrabold uppercase tracking-[0.08em]">
+                    Pre
                   </span>
                 )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-extrabold uppercase tracking-[0.12em] text-neutral-500 truncate">
+                  {product.brand}
+                </p>
+                <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-neutral-950 leading-snug mt-0.5 line-clamp-2">
+                  {product.title}
+                </h2>
+                <div className="flex items-baseline gap-2 mt-1.5">
+                  <span className="text-base font-extrabold text-neutral-950 tabular-nums">
+                    {formatMoney(product.price, currency)}
+                  </span>
+                  {product.originalPrice && product.originalPrice > product.price && (
+                    <span className="text-xs text-neutral-400 line-through tabular-nums">
+                      {formatMoney(product.originalPrice, currency)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] font-semibold text-neutral-500 mt-1 md:hidden">
+                  {stockLabel}
+                </p>
               </div>
             </div>
 
@@ -146,10 +179,10 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
             {/* Colour picker */}
             {product.colourways.length > 0 && (
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-neutral-500 mb-2">
+                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-neutral-500 mb-1.5">
                   Colour: <span className="text-neutral-950">{activeColour?.name}</span>
                 </p>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {product.colourways.map((cw) => {
                     const active = cw.id === activeColour?.id;
                     return (
@@ -157,7 +190,7 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
                         key={cw.id}
                         type="button"
                         onClick={() => setSelectedColourId(cw.id)}
-                        className={`px-3 py-1.5 text-[11px] font-bold border transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1 text-[10px] font-bold border transition-colors cursor-pointer ${
                           active
                             ? 'border-neutral-950 bg-neutral-950 text-white'
                             : 'border-neutral-300 text-neutral-800 hover:border-neutral-950'
@@ -173,18 +206,12 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
 
             {/* Size picker */}
             <div>
-              <div className="flex items-center justify-between mb-2">
-                <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-neutral-500">
+              <div className="flex items-center justify-between mb-1.5">
+                <p className="text-[10px] font-bold uppercase tracking-[0.1em] text-neutral-500">
                   Size
                 </p>
-                <span className="text-[11px] font-semibold text-neutral-500">
-                  {product.isPreOrder
-                    ? 'Pre-order open'
-                    : availableStock <= 0
-                      ? 'Sold out'
-                      : availableStock <= 3
-                        ? `Only ${availableStock} left`
-                        : 'In stock'}
+                <span className="hidden md:inline text-[10px] font-semibold text-neutral-500">
+                  {stockLabel}
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -200,7 +227,7 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
                       type="button"
                       disabled={disabled}
                       onClick={() => setSelectedSize(size)}
-                      className={`min-w-[44px] px-3 py-2 text-xs font-bold border transition-colors ${
+                      className={`min-w-[38px] px-2.5 py-1.5 text-[11px] font-bold border transition-colors ${
                         disabled
                           ? 'border-neutral-200 text-neutral-300 line-through cursor-not-allowed'
                           : active
@@ -216,33 +243,33 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
             </div>
 
             {product.description && (
-              <p className="text-xs text-neutral-600 leading-relaxed line-clamp-3">
+              <p className="hidden md:block text-[11px] text-neutral-600 leading-relaxed line-clamp-2">
                 {product.description}
               </p>
             )}
           </div>
 
-          <div className="space-y-2.5 pt-2 border-t border-neutral-100">
+          <div className="space-y-1.5 pt-2 border-t border-neutral-100">
             <div className="flex gap-2">
               <button
                 type="button"
                 disabled={isOutOfStock}
                 onClick={handleAdd}
-                className="flex-1 flex items-center justify-center gap-2 bg-[#018849] hover:bg-[#01703c] disabled:bg-neutral-300 text-white py-3 text-xs font-extrabold uppercase tracking-[0.12em] transition-colors cursor-pointer disabled:cursor-not-allowed"
+                className="flex-1 flex items-center justify-center gap-1.5 bg-[#018849] hover:bg-[#01703c] disabled:bg-neutral-300 text-white py-2.5 text-[11px] font-extrabold uppercase tracking-[0.1em] transition-colors cursor-pointer disabled:cursor-not-allowed"
               >
                 {addedFeedback ? (
                   <>
-                    <Check className="w-4 h-4" /> Added to bag
+                    <Check className="w-3.5 h-3.5" /> Added
                   </>
                 ) : isOutOfStock ? (
                   'Out of stock'
                 ) : product.isPreOrder ? (
                   <>
-                    <ShoppingBag className="w-4 h-4" /> Pre-order now
+                    <ShoppingBag className="w-3.5 h-3.5" /> Pre-order now
                   </>
                 ) : (
                   <>
-                    <ShoppingBag className="w-4 h-4" /> Add to bag
+                    <ShoppingBag className="w-3.5 h-3.5" /> Add to bag
                   </>
                 )}
               </button>
@@ -250,7 +277,7 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
                 type="button"
                 onClick={() => onToggleSave(product.id)}
                 aria-label={isSaved ? 'Remove from saved' : 'Save item'}
-                className="w-12 flex items-center justify-center border border-neutral-300 hover:border-neutral-950 transition-colors cursor-pointer"
+                className="w-10 flex items-center justify-center border border-neutral-300 hover:border-neutral-950 transition-colors cursor-pointer shrink-0"
               >
                 <Heart
                   className={`w-4 h-4 ${isSaved ? 'fill-neutral-950 text-neutral-950' : 'text-neutral-950'}`}
@@ -263,9 +290,9 @@ export const QuickViewModal: React.FC<QuickViewModalProps> = ({
                 onClose();
                 onOpenFullProduct(product.id);
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-2 text-[11px] font-extrabold uppercase tracking-[0.1em] text-neutral-700 hover:text-neutral-950 cursor-pointer"
+              className="w-full flex items-center justify-center gap-1 py-1.5 text-[10px] font-extrabold uppercase tracking-[0.08em] text-neutral-700 hover:text-neutral-950 cursor-pointer"
             >
-              View full product details <ArrowRight className="w-3.5 h-3.5" />
+              View full details <ArrowRight className="w-3 h-3" />
             </button>
           </div>
         </div>
